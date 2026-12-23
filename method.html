@@ -140,6 +140,11 @@
   document.getElementById("nReporters").textContent =
     `${meta.counts.venues} reporters, ${EQ.num(meta.counts.detailed_rows)} detailed rows`;
   const asOf = document.getElementById("filesAsOf");
+  if ((meta.producer_notices || []).length) {
+    const p = document.createElement("strong");
+    p.textContent = EQ.noticeText(meta) + " ";
+    asOf.before(p);
+  }
   if (meta.files_as_of) {
     const n = (meta.restated_rics || []).length;
     asOf.textContent = `This page was checked against the hosts on ${meta.files_as_of} (UTC)` +

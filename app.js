@@ -8,10 +8,12 @@
 
   const venues = meta.venues; // {idx, ric, name, short, ...}
   const asOf = document.getElementById("filesAsOf");
-  if (asOf && meta.files_as_of) {
+  if (asOf && (meta.files_as_of || (meta.producer_notices || []).length)) {
     const restated = meta.restated_rics || [];
     const gone = meta.withdrawn || [];
-    const parts = [`Files as fetched on ${meta.files_as_of} (UTC).`];
+    const parts = [];
+    if ((meta.producer_notices || []).length) parts.push(EQ.noticeText(meta));
+    if (meta.files_as_of) parts.push(`Files as fetched on ${meta.files_as_of} (UTC).`);
     if (restated.length) {
       parts.push(`${restated.length} reporter code${restated.length === 1 ? "" : "s"} replaced an August file after the first harvest (${restated.join(", ")}). Those rows are the current file. The first-filed copy is kept with the source build and is not what this page shows.`);
     }
@@ -107,7 +109,7 @@
       const flags = row[row.length - 1];
       const keys = [vi];
       const cells = [`<td><a href="${EQ.esc(v.link_site)}" rel="noopener">${EQ.esc(v.short)}</a> ` +
-        `<span class="small muted">${EQ.esc(EQ.kindLabel(v.kind))}</span></td>`];
+        `<span class="small muted">${EQ.esc(EQ.kindLabel(v.kind))}</span>${EQ.noticeTag(v)}</td>`];
       COLUMNS.forEach((c, i) => {
         const val = row[ROW_STAT_OFFSET + statIdx[c[0]]];
         keys.push(val === undefined ? null : val);
@@ -161,7 +163,7 @@
       `${v.nil_report ? "nil report — no covered-order rows filed" : "no data"}</td></tr>`;
     const piShare = r.exctd > 0 ? r.pi / r.exctd : null;
     const awayShare = r.exctd > 0 ? 1 - r.own / r.exctd : null;
-    return `<tr><td>${EQ.esc(v.short)}</td>${kind}` +
+    return `<tr><td>${EQ.esc(v.short)}${EQ.noticeTag(v)}</td>${kind}` +
       `<td class="num">${EQ.num(r.cnt)}</td>` +
       `<td class="num">${EQ.num(r.exctd)}</td>` +
       `<td class="num">${EQ.pct(awayShare)}</td>` +

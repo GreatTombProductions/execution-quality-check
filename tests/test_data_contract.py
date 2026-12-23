@@ -213,3 +213,24 @@ def test_recoded_reporters_shown_once():
     for r in meta.get("recoded", []):
         rows = [x for x in cov["reporters"] if x["ric"] in (r["to_ric"], r["from_ric"])]
         assert len(rows) == 1 and rows[0]["status"] == "live_amended"
+
+
+@pytest.mark.parametrize("month", ["202608", "202609"])
+def test_cboe_notice_labels_its_rows(month):
+    """Cboe said (read 2026-12-23) not to rely on its August-October 2026 files."""
+    meta = None
+    for root in (PROJECT / "data" / "generated" / month, PROJECT / "data" / month):
+        if (root / "meta.json").exists():
+            meta = json.loads((root / "meta.json").read_text())
+            break
+    if meta is None:
+        pytest.skip(f"{month} not built")
+    notices = meta.get("producer_notices") or []
+    assert [n["producer"] for n in notices] == ["Cboe"]
+    assert "should not rely on them" in notices[0]["quote"]
+    by_ric = {v["ric"]: v for v in meta["venues"]}
+    for ric in ("BATS", "BYXX", "EDGJ", "EDGK"):
+        if ric in by_ric:
+            assert by_ric[ric]["producer_notice"].startswith("Cboe says not to rely")
+    others = [v for v in meta["venues"] if v["ric"] not in ("BATS", "BYXX", "EDGJ", "EDGK")]
+    assert others and all(v.get("producer_notice") is None for v in others)

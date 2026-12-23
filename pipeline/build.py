@@ -237,6 +237,14 @@ def summary_efq_evidence(rows):
             "min": round(ratios[0], 3), "max": round(ratios[-1], 3)}
 
 
+def load_producer_notices():
+    """Producer statements that already-published files should not be relied on
+    (data/raw/producer-notices/notices.json), filtered to this month. The rows
+    stay as first published and are labelled; nothing is replaced."""
+    doc = _read_json_if(PROJECT_DIR / "data" / "raw" / "producer-notices" / "notices.json") or {}
+    return [n for n in doc.get("notices", []) if MONTH in n.get("months", [])]
+
+
 def load_restatement_ledger():
     """Optional. Written when a later fetch replaces first-filed bytes.
     Absent on a month that has not been restated — the build still runs."""
@@ -383,6 +391,7 @@ def main(argv=None):
     summary_parsed = {}
     summary_evidence = {}               # raw (pre-normalization) EFQ ratio evidence per reporter
     venue_meta = []
+    notice_by_ric = {ric: n for n in load_producer_notices() for ric in n["rics"]}
     for i, rep in enumerate(LIVE):
         agg = venue_aggs[rep["ric"]]
         srows = parse_summary((RAW_DIR / rep["ric"] / "summary.csv").read_text(encoding="utf-8-sig"))
@@ -415,6 +424,10 @@ def main(argv=None):
             "detailed_rows": agg.row_count,
             "nil_report": agg.row_count == 0,
             "summary_rows": len(srows),
+            "producer_notice": (
+                f"{notice_by_ric[rep['ric']]['producer']} says not to rely on this report "
+                f"(read {notice_by_ric[rep['ric']]['observed_at'][:10]})"
+            ) if rep["ric"] in notice_by_ric else None,
         })
     ric_to_vidx = {v["ric"]: v["idx"] for v in venue_meta}
 
@@ -546,6 +559,7 @@ def main(argv=None):
         "recheck_checked_at": ledger.get("recheck_checked_at"),
         "restated_rics": sorted({e["ric"] for e in ledger.get("replaced", [])}),
         "withdrawn": ledger.get("withdrawn_reporters", []),
+        "producer_notices": load_producer_notices(),
         "recheck_incomplete": ledger.get("recheck_incomplete", []),
         "recoded": [{k: e.get(k) for k in ("from_ric", "to_ric", "name", "observed_at", "note")}
                     for e in ledger.get("recoded", [])],
@@ -724,9 +738,14 @@ def build_coverage(venue_meta, venue_aggs):
         counts[r["status"]] = counts.get(r["status"], 0) + 1
 
     if MONTH == "202608":
-        entries = list(COVERAGE)
+        entries = [dict(e) for e in COVERAGE]
     else:
         entries = _exchange_entries_from_files(venue_meta)
+    for notice in load_producer_notices():
+        for e in entries:
+            if e["org"].startswith(notice["producer"]):
+                e["evidence"] += (f" {notice['producer']} later said, read {notice['observed_at'][:10]}: "
+                                  f"\u201c{notice['quote']}\u201d The rows on this site are those reports as first published.")
     n_firms = len(reporters)
     live_firms = counts.get("live_amended", 0)
     others = {k: v for k, v in counts.items() if k != "live_amended"}

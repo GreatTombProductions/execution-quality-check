@@ -141,6 +141,13 @@ const EQ = (() => {
     "other": "Other",
   };
   const kindLabel = k => KINDS[k] || k;
+  // A producer said not to rely on this file: label the row wherever it appears.
+  const noticeTag = v => v && v.producer_notice
+    ? ` <span class="flag" title="${esc(v.producer_notice)}">⚠ ${esc(v.producer_notice)}</span>` : "";
+  // One sentence per notice, for the page banner and the method page.
+  const noticeText = meta => (meta.producer_notices || []).map(n =>
+    `${n.producer} later said, about the ${n.venues} rows (read ${n.observed_at.slice(0, 10)}): “${n.quote}” ` +
+    `The ${n.venues} rows on this page are those reports as first published, kept and labelled, not corrected.`).join(" ");
 
   // Click-to-sort for generated tables: rows is an array of {cells: [html...], keys: [sortKey...]}.
   function sortRows(rows, col, dir) {
@@ -154,6 +161,6 @@ const EQ = (() => {
     });
   }
 
-  return { loadJSON, loadMonth, openMonth, monthFile, pct, num, bp, esc, flagText, statusBadge, kindLabel, KINDS, sortRows, shardId };
+  return { loadJSON, loadMonth, openMonth, monthFile, pct, num, bp, esc, flagText, statusBadge, kindLabel, noticeTag, noticeText, KINDS, sortRows, shardId };
 
 })();

@@ -101,7 +101,7 @@
       }
       const piShare = r[1] > 0 ? r[2] / r[1] : null;
       out.push({ cnt: r[0], html: `<tr><td><a href="${EQ.esc(v.link_site)}" rel="noopener">${EQ.esc(v.short)}</a> ` +
-        `<span class="small muted">${EQ.esc(EQ.kindLabel(v.kind))}</span></td>` +
+        `<span class="small muted">${EQ.esc(EQ.kindLabel(v.kind))}</span>${EQ.noticeTag(v)}</td>` +
         `<td class="num">${EQ.num(r[0])}</td>` +
         `<td class="num">${EQ.num(r[1])}</td>` +
         `<td class="num">${EQ.num(r[2])}</td>` +

@@ -35,6 +35,10 @@ const { chromium } = require('playwright');
     assert(headers.some(h => h.startsWith('Effective spread')), 'comparison header missing');
     const firstRow = await page.$eval('#cmpTable tbody tr', tr => tr.textContent);
     assert(firstRow.includes('Cboe BZX'), 'venue row missing');
+    // Cboe said not to rely on its August-October 2026 files: banner and row label.
+    assert(firstRow.includes('Cboe says not to rely on this report'), `Cboe row unlabelled: ${firstRow}`);
+    const defNote = await page.$eval('#filesAsOf', el => el.hidden ? '' : el.textContent);
+    assert(defNote.includes('should not rely on them'), `Cboe notice missing from banner: ${defNote}`);
     const publishedIds = months.months.filter(m => m.published).map(m => m.id).sort();
     assert(month === publishedIds[publishedIds.length - 1], `default should be the latest published month, got ${month}`);
     assert(publishedIds.includes('202608') && publishedIds.includes('202609'), `both months should be published, got ${publishedIds}`);
@@ -46,6 +50,7 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.querySelector('[data-month-label]').textContent.includes('August 2026'));
     const augNote = await page.$eval('#filesAsOf', el => el.textContent);
     assert(augNote.includes('GSCO') && augNote.includes('FTBR'), 'August recheck gaps should stay named');
+    assert(augNote.includes('should not rely on them'), 'August should carry the Cboe notice');
     response = await page.goto(base, { waitUntil: 'networkidle' });
     await page.waitForFunction((id) => document.getElementById('monthSel').value === id, month);
 

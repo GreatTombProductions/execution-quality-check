@@ -42,6 +42,9 @@ def month_label(month):
 
 def month_from_argv(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    # These scripts fetch on start; "--help" must not run a default-month harvest.
+    if "-h" in argv or "--help" in argv:
+        raise SystemExit("usage: <script> --month YYYYMM [args]  (fetches on start; see README)")
     if "--month" not in argv:
         return DEFAULT_MONTH
     i = argv.index("--month")
