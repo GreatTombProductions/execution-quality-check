@@ -226,6 +226,10 @@ def prepare(project, scratch, month, get=fetch):
     raw = project / "data" / "raw" / month
     target = scratch / "data" / "raw" / month
     target.mkdir(parents=True)
+    notices = project / "data" / "raw" / "producer-notices" / "notices.json"
+    if notices.exists():                  # the build refuses a missing exchange unless a notice says who withdrew it
+        (scratch / "data" / "raw" / "producer-notices").mkdir()
+        shutil.copy2(notices, scratch / "data" / "raw" / "producer-notices" / notices.name)
     shutil.copytree(project / "pipeline", scratch / "pipeline", ignore=shutil.ignore_patterns("__pycache__"))
     for p in (project / "data").glob("*.json"):
         shutil.copy2(p, scratch / "data" / p.name)

@@ -275,6 +275,16 @@ def test_non_json_month_sidecar_is_retained(tmp_path):
     assert (tmp_path / "scratch" / "data" / "raw" / MONTH / "memx-report-id.txt").read_text() == "41\n"
 
 
+def test_producer_notice_reaches_the_scratch_rebuild(tmp_path):
+    """October has no Cboe files. Without the notice the rebuild refuses the month and the check can never pass."""
+    project, raw, urls, get = source_tree(tmp_path)
+    notices = raw.parent / "producer-notices" / "notices.json"
+    notices.parent.mkdir()
+    notices.write_text('{"notices": []}')
+    f.prepare(project, tmp_path / "scratch", MONTH, get)
+    assert (tmp_path / "scratch" / "data" / "raw" / "producer-notices" / "notices.json").exists()
+
+
 def test_receipt_identity_compared_but_transport_is_informational(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     artifacts(a)
