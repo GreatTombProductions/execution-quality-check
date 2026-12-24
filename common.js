@@ -108,12 +108,14 @@ const EQ = (() => {
     return `data/${monthId}/${name}`;
   }
 
-  function statusBadge(status) {
+  function statusBadge(status, producer) {
     const when = monthLabel || "This month";
     const map = {
       live_amended: ["live", "Amended-format files live"],
       published_legacy: ["legacy", `${when} file published — legacy format`],
       published_pdf_only: ["legacy", `${when} file published — PDF only`],
+      no_covered_orders: ["live", `${when}: firm states no covered orders`],
+      withdrawn_by_producer: ["legacy", `Withdrawn by ${producer || "the producer"}`],
       legacy_only: ["legacy", `Legacy files only (no ${when} file yet)`],
       registered_only: ["registered", `Registered — no ${when} file located`],
       surface_unresolved: ["unresolved", "Reporting surface unresolved"],
@@ -144,10 +146,20 @@ const EQ = (() => {
   // A producer said not to rely on this file: label the row wherever it appears.
   const noticeTag = v => v && v.producer_notice
     ? ` <span class="flag" title="${esc(v.producer_notice)}">⚠ ${esc(v.producer_notice)}</span>` : "";
-  // One sentence per notice, for the page banner and the method page.
-  const noticeText = meta => (meta.producer_notices || []).map(n =>
-    `${n.producer} later said, about the ${n.venues} rows (read ${n.observed_at.slice(0, 10)}): “${n.quote}” ` +
-    `The ${n.venues} rows on this page are those reports as first published, kept and labelled, not corrected.`).join(" ");
+  // Reporters with no rows because their producer took this month's files down.
+  const withdrawnBy = (meta, producer) => (meta.producer_withdrawn || []).filter(w => !producer || w.producer === producer);
+  // One paragraph per notice, for the page banner and the method page. Two cases: the files were
+  // gone before this month was read (no rows), or they were read first and disowned later (labelled rows).
+  const noticeText = meta => (meta.producer_notices || []).map(n => withdrawnBy(meta, n.producer).length
+    ? `Withdrawn by ${n.producer}: there are no ${n.venues} rows for ${meta.month_label}, because ${n.producer} took those ` +
+      `reports down. Its page says (read ${n.observed_at.slice(0, 10)}): “${n.quote}”`
+    : `${n.producer} later said, about the ${n.venues} rows (read ${n.observed_at.slice(0, 10)}): “${n.quote}” ` +
+      `The ${n.venues} rows on this page are those reports as first published, kept and labelled, not corrected.`).join(" ");
+  // Table footer rows naming them, so a reader looking for one of these exchanges finds it.
+  const withdrawnRows = (list, columns) => list.map(w =>
+    `<tr class="withdrawn"><td><a href="${esc(w.url)}" rel="noopener">${esc(w.short)}</a> ` +
+    `<span class="small muted">${esc(kindLabel(w.kind))}</span></td>` +
+    `<td colspan="${columns}">Withdrawn by ${esc(w.producer)} (read ${esc(w.read)}) — no figures for this month</td></tr>`).join("");
 
   // Click-to-sort for generated tables: rows is an array of {cells: [html...], keys: [sortKey...]}.
   function sortRows(rows, col, dir) {
@@ -161,6 +173,6 @@ const EQ = (() => {
     });
   }
 
-  return { loadJSON, loadMonth, openMonth, monthFile, pct, num, bp, esc, flagText, statusBadge, kindLabel, noticeTag, noticeText, KINDS, sortRows, shardId };
+  return { loadJSON, loadMonth, openMonth, monthFile, pct, num, bp, esc, flagText, statusBadge, kindLabel, noticeTag, noticeText, withdrawnBy, withdrawnRows, KINDS, sortRows, shardId };
 
 })();

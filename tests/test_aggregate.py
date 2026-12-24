@@ -148,3 +148,58 @@ def test_pack_shapes():
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_header_names_match_without_regard_to_case():
+    """William Blair and Kestra write AvgRealSprdPct15Sec; the statistic was dropped without an error."""
+    i = agg.header_index_map(HEADER.replace("AvgRealSprdPct15sec", "AvgRealSprdPct15Sec"))
+    assert i["AvgRealSprdPct15sec"] == HEADER.split("|").index("AvgRealSprdPct15sec")
+
+
+def _zip(tmp_path, rows):
+    import zipfile
+    p = tmp_path / "detailed.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("x.txt", "\n".join([HEADER, *rows]) + "\n")
+    return p
+
+
+def test_units_are_read_from_the_rows(tmp_path):
+    import build
+    # $0.02 effective on a $20.00 midpoint is 0.001; this filer writes 0.1 (percent) and EFQ 100 for 1.0
+    def row(pct, efq):
+        f = make_row().split("|")
+        f[31], f[32], f[33], f[34], f[35] = "20.00", "0.02", "0.02", pct, efq
+        return "|".join(f)
+    got = build.detect_efq_scale(_zip(tmp_path, [row("0.1", "100")] * 6))
+    assert (got["eff_convention"], got["convention"]) == ("percent_points", "percent_points")
+    got = build.detect_efq_scale(_zip(tmp_path, [row("0.001", "1.0")] * 6))
+    assert (got["eff_convention"], got["convention"]) == ("fraction", "fraction")
+    assert not got["listed_twice"]
+
+
+def test_executions_written_in_both_columns(tmp_path):
+    import build
+    twice = [make_row(qty=1000, exctd=900, away=900)] * 120
+    assert build.detect_efq_scale(_zip(tmp_path, twice))["listed_twice"]
+    assert not build.detect_efq_scale(_zip(tmp_path, twice[:50] + [make_row(qty=1000, exctd=300, away=600)] * 70))["listed_twice"]
+
+
+def test_two_answers_for_one_combination_are_not_a_choice():
+    """Principal publishes two different rows per size/type/universe; the page used to show whichever came last."""
+    import build
+    row = {"sp500": "N", "size": "1000", "type_code": "M", **{f: 1.0 for f in agg.SUMMARY_STAT_FIELDS}}
+    assert build.ambiguous_keys([row, {**row, "PctExctdPI": 0.5}]) == {("N", "1000", "M")}
+    assert build.ambiguous_keys([row, dict(row)]) == set()
+
+
+def test_summary_columns_brought_to_fractions():
+    import build
+    base = {"PctExctdAtQuotOrBetter": 100.0, "PctExctdPI": 50.0, "WghtdAvgPctPI": 0.02, "AvgEffctvSprdPct": 0.12,
+            "AvgPctQuotSprd": 0.16, "AvgEFQPct": 75.0, "AvgRealSprdPct15sec": 0.1, "AvgRealSprdPct1min": None}
+    rows = [dict(base) for _ in range(3)]
+    assert len(build.normalize_summary_units(rows, {"eff_convention": "percent_points", "convention": "percent_points"})) == 7
+    assert rows[0]["PctExctdPI"] == 0.5 and rows[0]["AvgEFQPct"] == 75.0      # EFQ has its own rule in the build
+    # Liquidnet: only the quoted spread is off, and effective / quoted = EFQ shows it
+    one = [{**base, "PctExctdAtQuotOrBetter": 1.0, "PctExctdPI": 0.5, "AvgEffctvSprdPct": 0.0012} for _ in range(3)]
+    assert build.normalize_summary_units(one, {"eff_convention": "fraction", "convention": "percent_points"}) == ["AvgPctQuotSprd"]

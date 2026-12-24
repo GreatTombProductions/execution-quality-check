@@ -14,27 +14,36 @@ from build import shard_id  # noqa: E402
 # Floors are per published month. A later month adds its own entry; it does not
 # inherit August's counts.
 FLOORS = {
-    "202608": {
-        "venues": 100,
-        "symbols": 10000,
-        "detailed_rows": 10000000,
-        "summary_rows": 3000,
-        "reporters": 200,
-        "dirs": 70,
-    },
+    "202608": {"venues": 180, "symbols": 14000, "detailed_rows": 17000000, "summary_rows": 4000, "reporters": 200, "dirs": 70},
+    "202609": {"venues": 180, "symbols": 14000, "detailed_rows": 17000000, "summary_rows": 4000, "reporters": 200, "dirs": 80},
+    "202610": {"venues": 180, "symbols": 14000, "detailed_rows": 16500000, "summary_rows": 4000, "reporters": 200, "dirs": 80},
 }
+CBOE = {"BATS", "BYXX", "EDGJ", "EDGK"}
 
 
-def generated_root():
+def month_root(month):
     """Source tree keeps data/generated/<month>/. The published tree serves data/<month>/."""
-    for candidate in (PROJECT / "data" / "generated" / "202608", PROJECT / "data" / "202608"):
+    for candidate in (PROJECT / "data" / "generated" / month, PROJECT / "data" / month):
         if (candidate / "meta.json").exists():
             return candidate
-    return PROJECT / "data" / "generated" / "202608"
+    pytest.skip(f"{month} not built")
 
 
-def load(name):
-    return json.loads((generated_root() / name).read_text())
+def published_months():
+    for p in (PROJECT / "data" / "generated" / "months.json", PROJECT / "data" / "months.json"):
+        if p.exists():
+            return [m["id"] for m in json.loads(p.read_text())["months"] if m["published"]]
+    return sorted(FLOORS)
+
+
+@pytest.fixture(params=published_months())
+def load(request):
+    root = month_root(request.param)
+    return lambda name: json.loads((root / name).read_text())
+
+
+def test_every_published_month_has_floors():
+    assert set(published_months()) <= set(FLOORS)
 
 
 def test_nested_zip_detailed_member_is_the_known_shape(tmp_path):
@@ -64,7 +73,7 @@ def test_unseen_zip_layout_fails_closed(tmp_path):
         open_detailed_stream(outer)
 
 
-def test_meta_contract():
+def test_meta_contract(load):
     meta = load("meta.json")
     assert meta["month"] in FLOORS
     floor = FLOORS[meta["month"]]
@@ -87,7 +96,7 @@ def test_meta_contract():
     assert all(r.get("sha256") for r in recs)
 
 
-def test_summary_contract():
+def test_summary_contract(load):
     meta = load("meta.json")
     n_venues = len(meta["venues"])
     d = load("summary.json")
@@ -98,9 +107,11 @@ def test_summary_contract():
         assert 0 <= r[0] < n_venues
         assert r[1] in ("N", "Y")
         assert isinstance(r[-1], int)
+    keys = [tuple(r[:4]) for r in rows]
+    assert len(keys) == len(set(keys))       # one published answer per combination, or none
 
 
-def test_symbol_shards_contract():
+def test_symbol_shards_contract(load):
     a = load(f"symbols/{shard_id('AAL')}.json")
     assert "AAL" in a
     rec = a["AAL"]
@@ -126,7 +137,7 @@ def test_symbol_shards_contract():
             assert row[0] in known
 
 
-def test_search_index_contract():
+def test_search_index_contract(load):
     meta = load("meta.json")
     d = load("search_index.json")
     assert len(d["venues"]) == len(meta["venues"])
@@ -140,13 +151,16 @@ def test_search_index_contract():
         assert r[1] == sorted(set(r[1]))
 
 
-def test_coverage_contract():
+def test_coverage_contract(load):
     d = load("coverage.json")
     meta = load("meta.json")
-    assert len(d["entries"]) >= 9
+    # every exchange group is listed, wherever its files are hosted
+    orgs = " | ".join(e["org"] for e in d["entries"])
+    for name in ("Cboe", "IEX", "MIAX", "MEMX", "Nasdaq", "NYSE", "24X", "LTSE", "FINRA"):
+        assert name in orgs, (name, orgs)
     statuses = {e["status"] for e in d["entries"]}
     assert "live_amended" in statuses
-    assert d["month"] == "202608"
+    assert d["month"] == meta["month"]
     reps = d["reporters"]
     assert len(reps) >= FLOORS[meta["month"]]["reporters"]   # FINRA-registered reporters
     assert len({r["ric"] for r in reps}) == len(reps)
@@ -156,15 +170,16 @@ def test_coverage_contract():
         in_build = r["ric"] in live_rics or r.get("filed_as") in live_rics   # filed_as: code filed with a prefix
         assert (r["status"] == "live_amended") == in_build                  # ledger agrees with the build
         assert r["status"] in ("live_amended", "registered_only", "surface_unresolved", "legacy_only",
-                               "published_legacy", "published_pdf_only")
+                               "published_legacy", "published_pdf_only", "no_covered_orders")
         if r["status"] != "live_amended":
             assert r["note"]                                 # every gap says what was (not) checked
     census = d["census"]["shared_host_public_s3_com"]
     assert census[f"directories_with_{meta['month']}"] >= FLOORS[meta["month"]]["dirs"]
 
 
-def test_validation_contract():
+def test_validation_contract(load):
     d = load("validation.json")
+    meta = load("meta.json")
     checks = {c["check"] for c in d["checks"]}
     assert "efq_normalization" in checks
     assert "data_quality_findings" in checks
@@ -180,9 +195,11 @@ def test_validation_contract():
     assert not [v["venue"] for v in scan if v["summary_agrees"] is False]
     for v in scan:
         if v["convention"] == "fraction" and v["summary_ratio_median"] is not None:
-            assert 0.9 <= v["summary_ratio_median"] <= 1.1, v
+            # Kestra and Principal average the ratio instead of dividing the averages, so theirs sits near 1,
+            # not on it. A unit mistake is a factor of 100.
+            assert 0.3 <= v["summary_ratio_median"] <= 3, v
     pp = {v["venue"] for v in scan if v["convention"] == "percent_points"}
-    assert {"BATS", "BYXX", "EDGJ", "EDGK"} <= pp          # Cboe; two FIS-hosted files also write percent-points
+    assert CBOE & {v["ric"] for v in meta["venues"]} <= pp      # Cboe where it has rows; some vendors' files too
     for v in scan:
         if v["basis"] == "row_spread_ratio":
             # row-level EFQ / (effective$ / quoted$): ~1 for fractions, ~100 for percent-points, nothing between
@@ -192,6 +209,24 @@ def test_validation_contract():
     integ = [c for c in d["checks"] if c["check"] == "file_integrity"][0]
     for v in integ["venues"]:
         assert not v["rows_with_other_ric"], v
+    # after normalization a share of executed quantity is a fraction, in every month and for every reporter
+    names = meta["summary_stat_fields"]
+    for row in load("summary.json")["rows"]:
+        assert row[2] and row[3], row                          # no blank size or order type reaches the pickers
+        for f in ("PctExctdAtQuotOrBetter", "PctExctdPI"):
+            v = row[4 + names.index(f)]
+            assert v is None or -0.001 <= v <= 1.001, (row[:4], f, v)
+
+
+def test_own_away_never_counted_twice(load):
+    """Interactive Brokers (IBBD) writes each execution in both columns. Summed, it had executed
+    more shares than its customers ordered."""
+    units = [c for c in load("validation.json")["checks"] if c["check"] == "column_units"][0]
+    rollup = load("rollup.json")
+    twice = {v["venue"] for v in units["listed_twice"]}
+    assert "IBBD" in twice
+    for ric in twice:
+        assert rollup[ric]["own"] is None and rollup[ric]["exctd"] <= rollup[ric]["qty"]
 
 
 if __name__ == "__main__":
@@ -199,7 +234,7 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
 
 
-def test_recoded_reporters_shown_once():
+def test_recoded_reporters_shown_once(load):
     """A filer that moved its file to a new reporter code appears once, under the new code,
     and every receipt names a code that is actually a venue in this build."""
     meta = load("meta.json")
@@ -215,22 +250,26 @@ def test_recoded_reporters_shown_once():
         assert len(rows) == 1 and rows[0]["status"] == "live_amended"
 
 
-@pytest.mark.parametrize("month", ["202608", "202609"])
+@pytest.mark.parametrize("month", ["202608", "202609", "202610"])
 def test_cboe_notice_labels_its_rows(month):
-    """Cboe said (read 2026-12-23) not to rely on its August-October 2026 files."""
-    meta = None
-    for root in (PROJECT / "data" / "generated" / month, PROJECT / "data" / month):
-        if (root / "meta.json").exists():
-            meta = json.loads((root / "meta.json").read_text())
-            break
-    if meta is None:
-        pytest.skip(f"{month} not built")
-    notices = meta.get("producer_notices") or []
+    """Cboe said (read 2026-12-23) not to rely on its August-October 2026 files. August and September
+    were read before that and stay, labelled. October was already gone, so Cboe is named as having withdrawn it."""
+    root = month_root(month)
+    meta = json.loads((root / "meta.json").read_text())
+    notices = meta["producer_notices"]
     assert [n["producer"] for n in notices] == ["Cboe"]
     assert "should not rely on them" in notices[0]["quote"]
     by_ric = {v["ric"]: v for v in meta["venues"]}
-    for ric in ("BATS", "BYXX", "EDGJ", "EDGK"):
-        if ric in by_ric:
-            assert by_ric[ric]["producer_notice"].startswith("Cboe says not to rely")
-    others = [v for v in meta["venues"] if v["ric"] not in ("BATS", "BYXX", "EDGJ", "EDGK")]
-    assert others and all(v.get("producer_notice") is None for v in others)
+    withdrawn = {w["ric"]: w for w in meta["producer_withdrawn"]}
+    assert (set(by_ric) & CBOE) | set(withdrawn) == CBOE
+    assert not set(by_ric) & set(withdrawn)
+    for ric in CBOE & set(by_ric):
+        assert by_ric[ric]["producer_notice"].startswith("Cboe says not to rely")
+    entry = [e for e in json.loads((root / "coverage.json").read_text())["entries"] if e["org"].startswith("Cboe")]
+    assert len(entry) == 1
+    if withdrawn:
+        assert entry[0]["status"] == "withdrawn_by_producer" and entry[0]["producer"] == "Cboe"
+        assert "Cboe withdrew" in entry[0]["evidence"] and "inputs" not in entry[0]["evidence"]
+    else:
+        assert entry[0]["status"] == "live_amended"
+    assert all(v.get("producer_notice") is None for r, v in by_ric.items() if r not in CBOE)

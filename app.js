@@ -8,18 +8,23 @@
 
   const venues = meta.venues; // {idx, ric, name, short, ...}
   const asOf = document.getElementById("filesAsOf");
-  if (asOf && (meta.files_as_of || (meta.producer_notices || []).length)) {
+  const month = meta.month_label.split(" ")[0];
+  const added = (meta.gap_filled && meta.gap_filled.rics) || [];
+  if (asOf && (meta.files_as_of || added.length || (meta.producer_notices || []).length)) {
     const restated = meta.restated_rics || [];
     const gone = meta.withdrawn || [];
     const parts = [];
-    if ((meta.producer_notices || []).length) parts.push(EQ.noticeText(meta));
+    (meta.corrections || []).forEach(c => parts.push(`Corrected here: ${c.text}`));
+    if (added.length) {
+      parts.push(`Added on ${meta.gap_filled.at.slice(0, 10)}: ${added.length} reporter code${added.length === 1 ? "" : "s"} whose ${month} files were already public but which this tool had failed to read (${added.join(", ")}).`);
+    }
     if (meta.files_as_of) parts.push(`Files as fetched on ${meta.files_as_of} (UTC).`);
     if (restated.length) {
-      parts.push(`${restated.length} reporter code${restated.length === 1 ? "" : "s"} replaced an August file after the first harvest (${restated.join(", ")}). Those rows are the current file. The first-filed copy is kept with the source build and is not what this page shows.`);
+      parts.push(`${restated.length} reporter code${restated.length === 1 ? "" : "s"} replaced a ${month} file after the first harvest (${restated.join(", ")}). Those rows are the current file. The first-filed copy is kept with the source build and is not what this page shows.`);
     }
     const recoded = meta.recoded || [];
     if (recoded.length) {
-      parts.push(recoded.map(r => `${r.name} filed August under reporter code ${r.from_ric}; its host now serves the same file as ${r.to_ric} (identical apart from the code), so it is shown once, as ${r.to_ric}.`).join(" "));
+      parts.push(recoded.map(r => `${r.name} filed ${month} under reporter code ${r.from_ric}; its host now serves the same file as ${r.to_ric} (identical apart from the code), so it is shown once, as ${r.to_ric}.`).join(" "));
     }
     if (gone.length) {
       parts.push(`Not shown, because the host no longer serves the file: ${gone.map(g => `${g.name || g.ric} (${g.ric})`).join(", ")}.`);
@@ -30,8 +35,11 @@
         `${g.name ? g.name + " (" + g.ric + ")" : g.ric} could not be reread on ${g.rechecked_at} (${g.failure}). The rows shown are still the ${g.last_fetched_at} capture. This is not a withdrawal and not a new fetch.`
       ).join(" "));
     }
+    const notice = EQ.noticeText(meta);
+    asOf.innerHTML = (notice ? `<p class="note">${EQ.esc(notice)}</p>` : "") +
+      (parts.length ? `<details class="small"><summary>What changed in the ${EQ.esc(month)} files since they were first published here</summary>` +
+        parts.map(p => `<p>${EQ.esc(p)}</p>`).join("") + "</details>" : "");
     asOf.hidden = false;
-    asOf.textContent = parts.join(" ");
   }
   const statIdx = {};
   meta.summary_stat_fields.forEach((f, i) => { statIdx[f] = i; });
@@ -120,6 +128,9 @@
       });
       rows.push({ cells, keys });
     });
+    const gone = EQ.withdrawnBy(meta).filter(w => (!kind || w.kind === kind) &&
+      (!q || w.name.toLowerCase().includes(q) || w.ric.toLowerCase() === q));
+    document.querySelector("#cmpTable tfoot").innerHTML = EQ.withdrawnRows(gone, COLUMNS.length);
     const sorted = EQ.sortRows(rows, sortCol, sortDir);
     tbody.innerHTML = sorted.length
       ? sorted.map(r => `<tr>${r.cells.join("")}</tr>`).join("")
@@ -131,8 +142,8 @@
       (type === "M" ? "market orders" : "marketable limit orders") +
       `. ${withData} reporter${withData === 1 ? "" : "s"} published a row for this combination` +
       (hidden ? ` (${hidden} more in the current filter did not — hidden)` : "") + `. ` +
-      `Values as published by each reporter; one documented normalization applied to the EFQ column ` +
-      `where a reporter files it in percent-points (see <a href="method.html">Method</a>). ` +
+      `Values as published by each reporter, except that a percentage filed as 31.4 where the layout calls ` +
+      `for 0.314 is put on the common scale (see <a href="method.html">Method</a>). ` +
       `⚠ = sanity flag on the published row.`;
   }
 
@@ -162,7 +173,7 @@
     if (!r || v.nil_report) return `<tr><td>${EQ.esc(v.short)}</td>${kind}<td colspan="5" class="muted">` +
       `${v.nil_report ? "nil report — no covered-order rows filed" : "no data"}</td></tr>`;
     const piShare = r.exctd > 0 ? r.pi / r.exctd : null;
-    const awayShare = r.exctd > 0 ? 1 - r.own / r.exctd : null;
+    const awayShare = r.exctd > 0 && r.own !== null ? 1 - r.own / r.exctd : null;
     return `<tr><td>${EQ.esc(v.short)}${EQ.noticeTag(v)}</td>${kind}` +
       `<td class="num">${EQ.num(r.cnt)}</td>` +
       `<td class="num">${EQ.num(r.exctd)}</td>` +
@@ -170,6 +181,7 @@
       `<td class="num">${EQ.num(r.pi)}</td>` +
       `<td class="num">${EQ.pct(piShare)}</td></tr>`;
   }).join("");
+  document.querySelector("#scaleTable tfoot").innerHTML = EQ.withdrawnRows(EQ.withdrawnBy(meta), 6);
   document.getElementById("scaleNote").textContent =
     `Summed from each reporter's detailed records (all order types, lot sizes and size buckets), as filed; sorted by covered orders. Reporters overlap (a broker's order executed on an exchange can appear in both), so do not add rows together. ` +
     `Executed shares = shares executed at the reporter plus shares executed at other venues (Rule 605 fields 12 + 13); ` +

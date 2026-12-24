@@ -112,9 +112,9 @@
     <li>Reporters differ in market structure and computation methods; exchanges, wholesalers,
       broker-dealers and trading systems are not apples-to-apples (each reporter’s own filings say as
       much). Small reporters file few rows; a statistic from a handful of orders is not a ranking.</li>
-    <li>This is the <strong>first month</strong> of the standardized format. Early filings may be
-      corrected or restated (MIAX Pearl already restated its August file once); the tool documents
-      what was filed at build time.</li>
+    <li>August 2026 was the <strong>first month</strong> of the standardized format, and filers are still
+      correcting it: exchanges and brokers have replaced August and September files, and Cboe withdrew
+      three months of reports. Each month here shows the file its host served when this tool last read it.</li>
     <li>Reporters’ covered orders <strong>overlap</strong>: a broker’s order that executes on an exchange
       can appear in both reports, so volumes must not be summed across reporters or read as market
       totals.</li>
@@ -148,7 +148,9 @@
   if (meta.files_as_of) {
     const n = (meta.restated_rics || []).length;
     asOf.textContent = `This page was checked against the hosts on ${meta.files_as_of} (UTC)` +
-      (n ? `, when ${n} reporter code${n === 1 ? "" : "s"} had replaced an August file (${(meta.restated_rics || []).join(", ")}).` : ".") +
+      (n ? `, when ${n} reporter code${n === 1 ? "" : "s"} had replaced a ${meta.month_label.split(" ")[0]} file (${(meta.restated_rics || []).join(", ")}).` : ".") +
+      (meta.corrections || []).map(c => ` Corrected: ${c.text}`).join("") +
+      ((meta.gap_filled && meta.gap_filled.rics.length) ? ` On ${meta.gap_filled.at.slice(0, 10)} this tool added ${meta.gap_filled.rics.length} reporter codes whose files were public earlier but which its harvester had misread or not reached: ${meta.gap_filled.rics.join(", ")}.` : "") +
       ((meta.withdrawn || []).length ? ` Omitted because the host returned 404: ${(meta.withdrawn || []).map(g => g.ric).join(", ")}.` : "") +
       ((meta.recheck_incomplete || []).length ? " Could not reread, so the rows shown are the earlier capture and were not freshly fetched: " +
         (meta.recheck_incomplete || []).map(g => `${g.ric} (${g.failure}; last capture ${g.last_fetched_at}; recheck ${g.rechecked_at})`).join("; ") + "." : "") +
@@ -188,6 +190,22 @@
       ${odd.length ? `Row-level ratio outside 0.8–1.25 (a different way of averaging, not a different unit; not rescaled): ` +
       odd.map(v => `${EQ.esc(v.venue)} ${v.row_ratio_median}`).join(", ") + `.` : ""}</li>`);
   }
+  const units = validation.checks.find(c => c.check === "column_units");
+  if (units) {
+    const eff = units.detailed_effective_spread.map(v => EQ.esc(v.venue));
+    const all = units.summary_columns.filter(v => v.columns.length > 1).map(v => EQ.esc(v.venue));
+    const quoted = units.summary_columns.filter(v => v.columns.length === 1).map(v => EQ.esc(v.venue));
+    if (eff.length || all.length || quoted.length) norm.push(`<li><strong>Other percentage columns, checked per reporter:</strong> ` +
+      [eff.length ? `effective spread in the detailed file is in percent-points for ${eff.join(", ")} (checked against the same row’s dollar spread ÷ midpoint)` : "",
+       all.length ? `every percentage column of the summary is in percent-points for ${all.join(", ")}` : "",
+       quoted.length ? `the summary’s quoted spread alone is in percent-points for ${quoted.join(", ")} (checked against effective ÷ EFQ)` : ""]
+        .filter(Boolean).join("; ") + `. All normalized ÷100.</li>`);
+    if (units.listed_twice.length) norm.push(`<li><strong>Executions listed twice:</strong> ` +
+      units.listed_twice.map(v => `${EQ.esc(v.venue)} writes the same number of shares as executed at the firm and executed away ` +
+        (v.pairs_equal === v.pairs_checked ? `in every one of ${EQ.num(v.pairs_checked)} rows checked`
+          : `in all but ${EQ.num(v.pairs_checked - v.pairs_equal)} of ${EQ.num(v.pairs_checked)} rows checked`)).join("; ") +
+      `. Adding the two columns would count each share twice, so they are counted once and no “executed away” share is shown.</li>`);
+  }
   const dqCheck = validation.checks.find(c => c.check === "data_quality_findings");
   if (dqCheck) {
     const ex = (dqCheck.stat_suspect_exclusions || []).filter(e => e.rows > 0);
@@ -225,6 +243,15 @@
         ${EQ.num(tot)} detailed rows report executed shares (own + away) more than 0.1% above the row’s
         covered shares${top ? ` (largest counts: ${top})` : ""}. Kept as filed; they are not excluded from sums.</p>`);
     }
+    const two = meta.venues.filter(v => v.two_summary_rows);
+    if (two.length) parts.push(`<p class="small"><strong>Two answers for one combination:</strong> ` +
+      two.map(v => `${EQ.esc(v.short)} (${v.two_summary_rows} combinations)`).join(", ") +
+      ` published two different summary rows for the same size, order type and stock universe. Nothing in the file says which is the firm’s figure, so those rows are left out of the comparison table.</p>`);
+    const rep = integ2 ? integ2.venues.filter(v => v.repeated_rows >= 100) : [];
+    if (rep.length) parts.push(`<p class="small"><strong>Repeated detailed rows:</strong> ` +
+      rep.map(v => `${EQ.esc(v.venue)} has ${EQ.num(v.repeated_rows)} second rows for a symbol, lot type, size and order type it had already reported, ` +
+        `${EQ.num(v.repeated_rows_same_orders_and_shares)} of them with the same orders and shares`).join("; ") +
+      `. All rows are added as filed. Where many repeats report the same orders and shares, that reporter’s totals may count orders twice.</p>`);
     parts.push(`<p class="small muted">These are properties of the filings themselves, recorded so
       readers can weigh them. If reporters restate, later builds will reflect it.</p>`);
     document.getElementById("dqList").innerHTML = parts.join("");

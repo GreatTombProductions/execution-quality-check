@@ -22,52 +22,57 @@ receipts and the data-quality notes attached.
   or find a firm by name.
 - **Symbol explorer** — look up a symbol in the selected month and see covered orders,
   executed shares, price-improvement and spread statistics at each reporter that filed records
-  for it, computed from the detailed per-symbol records. August 2026 has 14,534 symbols;
-  September 2026 has 14,715.
-- **Coverage** — who has published for the selected month and who hasn't. August: 169 reporters,
-  151 of 223 FINRA-registered firms. September: 170 reporters, 153 of 223. A firm in one month
-  and not the other is missing from that month, not filled in from the other. Every other
-  registered firm is listed with what was and was not checked (refused, unreachable, PDF-only,
-  legacy layout, no link on the page).
+  for it, computed from the detailed per-symbol records. October 2026 has 14,800 symbols.
+- **Coverage** — who has published for the selected month and who hasn't. October: 186 reporters,
+  171 of 223 FINRA-registered firms. September: 188 and 171. August: 186 and 168. A firm in one
+  month and not another is missing from that month, not filled in. Every other registered firm is
+  listed with what was found: a statement that it had no covered orders, a page that refused or
+  could not be read, or a page with no file on it.
 - **Method & sources** — file receipts (SHA-256), column semantics, per-reporter unit checks,
   sanity filters, and the filing anomalies found during the build.
 
 ## Data
 
-September 2026 is the default (170 reporters, 18,052,735 detailed rows, 4,047 summary rows).
-August 2026 stays selectable (169 reporters, 17,714,825 detailed rows, 4,127 summary rows).
-Each month has its own coverage ledger. Sources:
+| Month | Reporters | Detailed rows | Summary rows |
+|---|---|---|---|
+| October 2026 (opens on this) | 186 | 17,032,206 | 4,321 |
+| September 2026 | 188 | 18,862,044 | 4,383 |
+| August 2026 | 186 | 19,151,543 | 4,498 |
+
+October has no Cboe rows: Cboe withdrew those reports (see Notes). Each month has its own coverage
+ledger. Sources:
 
 | Source | Reporters | Notes |
 |---|---|---|
-| Cboe CDN | BZX, BYX, EDGA, EDGX | separate detailed zip + summary CSV per exchange |
+| Cboe CDN | BZX, BYX, EDGA, EDGX | August and September only; withdrawn by Cboe since |
 | IEX report archive | IEX | one zip: detailed .txt + summary .csv + PDF (restated 2026-09-30) |
 | MIAX | MIAX Pearl | amended format replaced the legacy file on 2026-09-29 |
-| MEMX report API | MEMX | one zip per month |
+| MEMX report API | MEMX | one zip per file; a restated file gets a new report id |
 | Nasdaq | Nasdaq, PSX, and one report filed at the NTX path | one zip each |
 | Shared Download Site host (https://public.s3.com/rule605/) | NYSE group (5), 24X, 105 broker-dealers / market makers / ATSs / trading systems | `<code>YYYYMM.zip` + `.csv` + `.pdf` per reporter code |
-| Firm-hosted Download Sites (the URL each firm registered with FINRA) | 49 further reporter codes | zips, nested zips, gz and plain-text files; vendor portals; found by reading each registered page |
+| Firm-hosted Download Sites (the URL each firm registered with FINRA) | 66 further reporter codes | zips, nested zips, gz and plain-text files; vendor portals; found by reading each registered page, the Rule 605 page it links to, or the page after its scripts run |
 
-Properties of the first filings (documented in `data/202608/validation.json` and on the
-method page):
+Properties of the filings (documented in each month's `validation.json` and on the method page):
 
 - **Executed shares = executed at the reporter + executed away.** Routing brokers execute almost
   nothing themselves; the plan defines price-improved shares and the spread averages over
-  executions generally. Weights and shares use the total (checked: implied price-improvement
-  share lands inside the published S&P 500 / other bracket for all 870 reporter-size cells).
-- **EFQ units are checked per reporter.** Six reporters (the four Cboe exchanges and two files
-  hosted by a vendor) write the EFQ column in percent-points (31.4 = 31.4%) while the SEC schema
-  writes fractions (0.314). Each reporter's unit is detected from its own rows (EFQ against the
-  same row's effective ÷ quoted spreads) and cross-checked against its summary file where one
-  exists, never inherited from another publisher.
+  executions generally. Weights and shares use the total (checked for October: implied price-improvement
+  share lands inside the published S&P 500 / other bracket for 878 of 878 reporter-size cells).
+- **One firm lists each execution twice.** Interactive Brokers (IBBD) writes the same shares as
+  executed at the firm and executed away. They are counted once, and no "executed away" share is shown.
+- **Units are checked per reporter and per column.** Some filers write a percentage as 31.4 where the
+  SEC layout calls for 0.314: Cboe in the EFQ column, a few vendors' files in every percentage column,
+  Liquidnet in quoted spread and EFQ. Each unit is detected from the filer's own rows (EFQ against
+  effective ÷ quoted; effective spread against its own dollar value ÷ midpoint) and never inherited
+  from another publisher. The method page names every file that was rescaled.
 - **Filing-format variety.** Four files ship data rows without a header row (the canonical
   Exhibit A column order is applied and recorded), some zips are nested, one filer writes its
   reporter code with the participant letter prepended, some write order-size codes as "0.0".
-- **Nil, IOC-only and summary-less reports.** Seven reporters filed header-only (nil) reports.
-  Thirteen reporters filed detailed rows for IOC order types only, so their OES summary files are
-  empty by schema (the summary covers market and marketable-limit orders); six published no
-  summary file at all. These appear in the symbol explorer and scale table but not in the
-  comparison table.
+- **Nil, IOC-only and summary-less reports.** 10 October reports are a header with no rows. Reporters
+  whose detailed rows are all IOC order types have an empty summary by design (the summary covers
+  market and marketable-limit orders), a few published no summary at all, and
+  Principal gives two different rows for each combination, so neither is shown. These appear in the
+  symbol explorer and scale table but not in the comparison table.
 - **Notional-field anomalies.** A subset of rows carries sentinel-like values in the notional
   column (e.g., market-order round lots at the <$250 and ≥$200k boundaries). No notional values
   are published by this tool; quantity-based statistics are unaffected. Rows that are internally
@@ -84,6 +89,8 @@ pipeline/harvest_s3.py   shared-host census + downloads + receipts (one director
 pipeline/harvest_firms.py firm-hosted Download Sites: link discovery, content checks, receipts
 pipeline/finra_sweep.py  per-firm registered-vs-published ledger for FINRA-registered reporters
 pipeline/build.py        parse detailed files (header-driven, parallel per reporter), aggregate, emit site data
+pipeline/stage_early.py  exchange-host downloads for later months
+pipeline/apply_restatements.py  apply files their hosts have replaced, keeping the first-filed copy
 pipeline/freshness.py    re-fetch receipted filings, scratch rebuild, compare against live or historical published data
 pipeline/aggregate.py    parsing + accumulation core (unit-tested)
 tests/                   Python tests (aggregation, data contract, shard parity, registry) + Playwright smoke
@@ -151,5 +158,15 @@ for this full-content check.
 ## Notes
 
 - All statistics are **self-published by the venues** — not audited or verified by the SEC.
+- **Corrections made on 2026-12-23.** Reading October showed that this tool had been missing or misreading
+  some files. August and September were corrected at the same time:
+  - 17 August and 18 September reporter codes were already public and are now included, among them
+    Interactive Brokers (IBBD), Instinet, Liquidnet, Osaic and Thrivent.
+  - Effective spreads in the symbol explorer for TRAJA (Raymond James) and TAGIS were 100 times too wide.
+  - September's comparison rows for Tower Research (XGWD, TPMG) were its August figures, and
+    September's Ally (TKNG) figures came from a file of October rows posted under the September name.
+  - Firms that post "no covered orders" are listed as saying so, not as filing an old layout.
+  - Files that exchanges and brokers have replaced since November were applied, including all of Nasdaq's.
+- **Cboe has withdrawn its August, September and October 2026 reports.** Read on 2026-12-23, its 605 pages say: "Cboe has identified an issue affecting the accuracy of the Rule 605 reports for August, September, and October 2026, and has removed these reports from this page. Users who previously downloaded these reports should not rely on them." For August and September, the Cboe BZX, BYX, EDGA and EDGX rows here are those reports as first published, labelled on every page. October was withdrawn before this tool read it, so the four exchanges are named as withdrawn by Cboe and have no figures. The notice and captures of the four pages are kept with the source build.
 - Informational only; not investment advice.
 - Static site, no accounts, no tracking, no backend.

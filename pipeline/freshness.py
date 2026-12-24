@@ -118,6 +118,8 @@ def payload(path, kind, header=None, month=None):
         for row in rows:
             if not row:
                 continue
+            if len(row) == len(cols) + 1 and not row[-1].strip():
+                row = row[:-1]            # a separator at the end of every line, not a 56th value
             if len(row) != len(cols):
                 raise ValueError(f"invalid {kind} row width {len(row)} != {len(cols)}")
             dates.add(row[cols.index("RptDate")].strip())
@@ -128,6 +130,18 @@ def payload(path, kind, header=None, month=None):
     if len(candidates) != 1:
         raise ValueError(f"expected one {kind} member, found {len(candidates)}")
     return candidates[0]
+
+
+def conformant_header(raw):
+    """The 55 Exhibit A names in order, from the first file here that writes them exactly.
+    Not a fixed reporter: Cboe's was the one used until Cboe withdrew a month."""
+    for z in sorted(raw.glob("*/detailed.zip")):
+        with zipfile.ZipFile(z) as zf:
+            names = [n for n in zf.namelist() if n.lower().endswith((".txt", ".dat"))]
+            cols = zf.open(names[0]).readline().decode("utf-8-sig", "replace").strip().split("|") if names else []
+        if len(cols) == 55 and {"CvrdOrderQtyto100microsec", "AvgRealSprdPct15sec"} <= set(cols):
+            return cols
+    return None        # only a file without its own header needs one, and payload() refuses it then
 
 
 def content_hash(data, kind, drop_identity=False):
@@ -244,9 +258,7 @@ def prepare(project, scratch, month, get=fetch):
     events, errors, recodes = [], [], {}
     detailed_urls = {r.get("url") for r in records if r["kind"] == "detailed"}
     # Headerless firm files use the same authoritative header the build's harvester used.
-    with zipfile.ZipFile(raw / "BATS" / "detailed.zip") as z:
-        n = next(n for n in z.namelist() if n.lower().endswith((".txt", ".dat")))
-        header = z.open(n).readline().decode("utf-8-sig").strip().split("|")
+    header = conformant_header(raw)
     for name, collection in collections.items():
         for rec in collection["files"]:
             kind, ric, url = rec["kind"], rec["ric"], rec.get("url")

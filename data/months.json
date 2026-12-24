@@ -1,5 +1,5 @@
 {
-  "default": "202609",
+  "default": "202610",
   "months": [
     {
       "id": "202608",
@@ -9,6 +9,11 @@
     {
       "id": "202609",
       "label": "September 2026",
+      "published": true
+    },
+    {
+      "id": "202610",
+      "label": "October 2026",
       "published": true
     }
   ]

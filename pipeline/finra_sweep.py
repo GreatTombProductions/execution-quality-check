@@ -8,16 +8,20 @@ not reached are reported as such, never guessed).
 Per firm that has no file in this build, the status is one of:
   published_legacy     — an August file is published but not in the amended 55-field layout
   published_pdf_only   — the firm's page links August files, but only PDFs
+  no_covered_orders    — the firm posts a sentence instead of a file: no covered orders this month
   registered_only      — registered; no August file located (note says where we looked)
   surface_unresolved   — Download Site URL not retrieved / refused / unreachable / not machine-probeable
 Firm-hosted pages are read by harvest_firms.py (firm-harvest-receipts.json); the in-line probe below is a
 fallback for pages that script has not read.
+
+`--only RIC,RIC` updates those firms' records and leaves every other record as it was read before.
 """
 from __future__ import annotations
 
 import concurrent.futures as cf
 import json
 import re
+import socket
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -34,7 +38,13 @@ MONTH = reporters.MONTH
 MONTH_LABEL = reporters.MONTH_LABEL
 
 RAW = PROJECT_DIR / "data" / "raw" / MONTH
-_POS = reporters.positionals()
+_ARGV = list(sys.argv[1:])
+ONLY = set()
+if "--only" in _ARGV:
+    _i = _ARGV.index("--only")
+    ONLY = {x for x in _ARGV[_i + 1].split(",") if x}
+    del _ARGV[_i:_i + 2]
+_POS = reporters.positionals(_ARGV)
 CRAWL = Path(_POS[0]) if _POS else RAW / "finra-crawl.json"
 _WHEN = "August" if MONTH == "202608" else MONTH_LABEL.split(" ")[0]
 _WHEN_LONG = "August 2026" if MONTH == "202608" else reporters.MONTH_LABEL
@@ -58,17 +68,30 @@ def probe(url):
     return {"url": url, "http_status": code, key: hit, "bytes": len(body), "checked_at": now()}
 
 
-def firm_page_status(pg, host):
+def firm_page_status(pg, host, ric=None):
     """Status + note for a firm-hosted Download Site from its harvest_firms.py page record."""
     code = pg.get("http_status")
     kinds = {}
     for f in pg.get("findings", []):
         kinds.setdefault(f["kind"], []).append(f)
+    nil = [f for f in kinds.get("nil_statement", []) if f.get("ric") == ric]
+    if nil:
+        return {"status": "no_covered_orders",
+                "note": f"Registered Download Site {host} answers for {_WHEN_LONG} with a statement instead of a data file: "
+                        f"\u201c{nil[0]['why']}\u201d. There are no rows to compare."}
     if code != "200":
         refused = code in ("401", "403", "429")
-        why = ("refused this request" if refused else "did not answer usefully")
-        return {"status": "surface_unresolved",
-                "note": f"Registered Download Site {host} {why} (HTTP {code}) from the sweep host; not read."}
+        where = f"Registered Download Site {host}"
+        if pg.get("redirects_to"):
+            where += f" now redirects to {pg['redirects_to']}, which"
+        if code == "404":
+            why = "answers with a not-found page (HTTP 404)"
+        elif code == "000":
+            return {"status": "surface_unresolved",
+                    "note": f"{where} could not be read: {pg.get('failure') or 'it did not answer'}."}
+        else:
+            why = f"{'refused this request' if refused else 'did not answer usefully'} (HTTP {code})"
+        return {"status": "surface_unresolved", "note": f"{where} {why} from the sweep host."}
     if "amended_detailed" in kinds:
         return {"status": "registered_only",
                 "note": f"Registered Download Site {host} carries amended-format files under other reporter codes "
@@ -105,10 +128,16 @@ def main():
     pages = {}
     if fp.exists():
         for pg in json.loads(fp.read_text()).get("pages", []):
-            pages[pg["page_url"]] = pg
+            pages[re.sub(r"\s+", "", pg["page_url"])] = pg
+            if pg.get("registered_then"):          # the firm moved its page; this record answers for both addresses
+                pages[pg["registered_then"]] = pg
     firms = {d["slug"]: d for d in directory.values() if d.get("finra_url")}
     todo, out = [], {}
+    prior = json.loads((RAW / "finra-sweep.json").read_text()) if ONLY else {}
     for slug, d in firms.items():
+        if ONLY and d["ric"] not in ONLY and slug in prior:
+            out[slug] = prior[slug]
+            continue
         c = crawl.get(slug, {})
         rec = {"ric": d["ric"], "name": d["name"], "type": d["type"]}
         if c.get("ok"):
@@ -118,7 +147,7 @@ def main():
         if d["ric"] in live:
             rec["status"] = "live_amended"
             continue
-        url = rec.get("report_url")
+        url = re.sub(r"\s+", "", rec.get("report_url") or "")
         if not c.get("ok"):
             rec["status"] = "surface_unresolved"
             rec["note"] = ("Registered with FINRA; the firm's Download Site URL was not retrieved (FINRA's Link Site "
@@ -137,13 +166,18 @@ def main():
                            + (f" (the directory does carry {_WHEN} files under other codes: {', '.join(others)})." if others else "."))
         elif "vista-one-solutions" in host:
             rec["status"] = "surface_unresolved"
-            rec["note"] = ("Registered Download Site is a Vista One report viewer (form-driven, no file listing); "
-                           f"not machine-probed. No {_WHEN} file was found on the shared host under this reporter code.")
+            try:
+                socket.getaddrinfo(host, 443)
+                state = "form-driven, no file listing; not machine-probed"
+            except OSError:
+                state = f"the host name {host} did not resolve when this was read"
+            rec["note"] = (f"Registered Download Site is a Vista One report viewer ({state}). "
+                           f"No {_WHEN} file was found on the shared host under this reporter code.")
         elif not url:
             rec["status"] = "surface_unresolved"
             rec["note"] = "No Current Report URL on the firm's FINRA page."
         elif url in pages:
-            rec.update(firm_page_status(pages[url], urlparse(url).netloc))
+            rec.update(firm_page_status(pages[url], urlparse(url).netloc, d["ric"]))
         else:
             todo.append(slug)
     with cf.ThreadPoolExecutor(6) as ex:

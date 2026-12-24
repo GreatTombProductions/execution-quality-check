@@ -15,6 +15,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,6 +64,20 @@ def sha256(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def extract_summary(raw, rep):
+    """IEX, MIAX, MEMX and Nasdaq put the summary CSV inside the detailed zip. Exactly one, or it is an error."""
+    src = raw / rep["ric"] / "detailed.zip"
+    with zipfile.ZipFile(src) as zf:
+        members = [n for n in zf.namelist() if n.lower().endswith(".csv")]
+        if len(members) != 1:
+            raise SystemExit(f"{rep['ric']}: expected one summary csv in {src}, found {members}")
+        dest = raw / rep["ric"] / "summary.csv"
+        dest.write_bytes(zf.read(members[0]))
+    return {"ric": rep["ric"], "kind": "summary", "url": rep["summary_url"], "ok": True,
+            "bytes": dest.stat().st_size, "sha256": sha256(dest),
+            "note": f"extracted from detailed.zip member {members[0]}", "fetched_at": now_iso()}
 
 
 def discover_memx(month, raw):
@@ -126,6 +141,8 @@ def main():
             ok = dest.exists() and dest.stat().st_size > 0 and (cl is None or dest.stat().st_size == cl)
             files.append({**rec, "ok": ok, "bytes": dest.stat().st_size if dest.exists() else 0,
                           "sha256": sha256(dest) if ok else None, "path": str(dest.relative_to(raw))})
+            if ok and rep["summary_url"] == url:
+                files.append(extract_summary(raw, rep))
             print(f"[stage] {rep['ric']} {kind} HTTP {status} ok={ok}")
     (raw / "probes.json").write_text(json.dumps({
         "month": month, "checked_at": now_iso(), "memx": memx, "probes": probes,

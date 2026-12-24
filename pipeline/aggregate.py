@@ -157,9 +157,16 @@ class DetailedFormatError(ValueError):
 
 
 def header_index_map(header_line):
-    """Build field-name -> column-index from the detailed file's header row."""
-    fields = header_line.rstrip("\r\n").split("|")
+    """Build field-name -> column-index from the detailed file's header row.
+
+    Names are matched without regard to case: a filer that writes AvgRealSprdPct15Sec for
+    AvgRealSprdPct15sec would otherwise lose that statistic with no error."""
+    fields = header_line.lstrip("\ufeff").rstrip("\r\n").split("|")
     index = {name.strip(): i for i, name in enumerate(fields)}
+    lower = {name.lower(): i for name, i in index.items()}
+    for name in (*REQUIRED_HEADER_FIELDS, "LotSizeFlag", *SUM_FIELDS, *WEIGHTED_FIELDS, *SANITY_FIELDS):
+        if name not in index and name.lower() in lower:
+            index[name] = lower[name.lower()]
     missing = REQUIRED_HEADER_FIELDS - set(index)
     if missing:
         raise DetailedFormatError(f"detailed file header missing fields: {sorted(missing)}")
@@ -178,14 +185,15 @@ def iter_detailed(text_stream):
             if not line.strip():
                 continue
             index = header_index_map(line)
+            width = len(line.rstrip("\r\n").split("|"))
             continue
         line = line.rstrip("\r\n")
         if not line:
             continue
         parts = line.split("|")
-        if len(parts) < len(index):
+        if len(parts) < width:
             # Tolerate shorter rows (trailing fields left empty), reject nothing
-            parts = parts + [""] * (len(parts) - len(index))
+            parts = parts + [""] * (width - len(parts))
         row = {
             "participant": parts[index["DsgntParticipant"]].strip(),
             "ric": parts[index["RprtEntityCd"]].strip(),

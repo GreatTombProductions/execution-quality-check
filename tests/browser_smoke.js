@@ -34,14 +34,31 @@ const { chromium } = require('playwright');
     const headers = await page.$$eval('#cmpTable thead th', ths => ths.map(t => t.textContent.trim()));
     assert(headers.some(h => h.startsWith('Effective spread')), 'comparison header missing');
     const firstRow = await page.$eval('#cmpTable tbody tr', tr => tr.textContent);
-    assert(firstRow.includes('Cboe BZX'), 'venue row missing');
-    // Cboe said not to rely on its August-October 2026 files: banner and row label.
-    assert(firstRow.includes('Cboe says not to rely on this report'), `Cboe row unlabelled: ${firstRow}`);
-    const defNote = await page.$eval('#filesAsOf', el => el.hidden ? '' : el.textContent);
-    assert(defNote.includes('should not rely on them'), `Cboe notice missing from banner: ${defNote}`);
+    assert(meta.venues.some(v => firstRow.includes(v.short)), `first row names no reporter: ${firstRow}`);
+    // Cboe said not to rely on its August-October 2026 files, and took them down. A month read before that keeps
+    // labelled rows; a month read after has none and must say who withdrew them, not that a file is missing.
+    const CBOE = ['Cboe BZX', 'Cboe BYX', 'Cboe EDGA', 'Cboe EDGX'];
+    const banner = () => page.$eval('#filesAsOf .note', el => el.textContent);
+    const texts = sel => page.$$eval(sel, trs => trs.map(tr => tr.textContent));
+    const checkCboe = async (label, rows) => {
+      assert((await banner()).includes('should not rely on them'), `${label}: Cboe notice missing from banner`);
+      const body = await texts('#cmpTable tbody tr'), foot = await texts('#cmpTable tfoot tr');
+      if (rows) {
+        assert(body.filter(t => t.includes('Cboe says not to rely on this report')).length >= 1, `${label}: Cboe rows unlabelled`);
+        assert(foot.length === 0, `${label}: Cboe both shown and withdrawn`);
+      } else {
+        assert((await banner()).startsWith('Withdrawn by Cboe'), `${label}: banner does not say who withdrew`);
+        assert(!body.some(t => t.includes('Cboe')), `${label}: Cboe figures shown for a withdrawn month`);
+        for (const x of CBOE) assert(foot.some(t => t.includes(x) && t.includes('Withdrawn by Cboe')), `${label}: ${x} not named as withdrawn`);
+        assert((await texts('#scaleTable tfoot tr')).length === 4, `${label}: scale table does not name the four`);
+      }
+    };
+    await checkCboe(meta.month_label, meta.producer_withdrawn.length === 0);
     const publishedIds = months.months.filter(m => m.published).map(m => m.id).sort();
     assert(month === publishedIds[publishedIds.length - 1], `default should be the latest published month, got ${month}`);
-    assert(publishedIds.includes('202608') && publishedIds.includes('202609'), `both months should be published, got ${publishedIds}`);
+    assert(month === '202610', `the page should open on October 2026, opened on ${month}`);
+    const offered = await page.$$eval('#monthSel option', os => os.map(o => o.value));
+    assert(['202608', '202609', '202610'].every(m => offered.includes(m)), `picker offers ${offered}`);
 
     // August stays selectable and keeps its own recheck gaps.
     response = await page.goto(base + '?month=202608', { waitUntil: 'networkidle' });
@@ -49,8 +66,15 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.getElementById('monthSel').value === '202608');
     await page.waitForFunction(() => document.querySelector('[data-month-label]').textContent.includes('August 2026'));
     const augNote = await page.$eval('#filesAsOf', el => el.textContent);
-    assert(augNote.includes('GSCO') && augNote.includes('FTBR'), 'August recheck gaps should stay named');
-    assert(augNote.includes('should not rely on them'), 'August should carry the Cboe notice');
+    assert(augNote.includes('GSCO') && augNote.includes('SGMT'), 'August recheck gaps should stay named');
+    await checkCboe('August 2026', true);
+    // September, reached the way a visitor reaches it: through the picker.
+    response = await page.goto(base, { waitUntil: 'networkidle' });
+    await page.waitForFunction((id) => document.getElementById('monthSel') && document.getElementById('monthSel').value === id, month);
+    await Promise.all([page.waitForURL(/month=202609/), page.selectOption('#monthSel', '202609')]);
+    await page.waitForFunction(() => document.querySelector('[data-month-label]').textContent.includes('September 2026') &&
+      document.querySelectorAll('#cmpTable tbody tr').length > 50);
+    await checkCboe('September 2026', true);
     response = await page.goto(base, { waitUntil: 'networkidle' });
     await page.waitForFunction((id) => document.getElementById('monthSel').value === id, month);
 
@@ -106,8 +130,12 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.getElementById('symTitle').textContent.includes('AAL'));
     const symRows = await page.$$eval('#symTable tbody tr', trs => trs.map(tr => tr.textContent));
     assert(symRows.length >= 20 && symRows.length <= nVenues, `AAL should list 20..${nVenues} reporters, got ${symRows.length}`);
-    const batsRow = symRows.find(r => r.includes('Cboe BZX'));
-    assert(batsRow && /\d/.test(batsRow), 'BATS row should have numbers');
+    const nyseRow = symRows.find(r => r.startsWith('NYSE '));
+    assert(nyseRow && /\d/.test(nyseRow), 'NYSE row should have numbers');
+    if (meta.producer_withdrawn.length) {
+      const symNote = await page.$eval('#symNote', el => el.textContent);
+      assert(CBOE.every(x => symNote.includes(x)) && symNote.includes('Cboe withdrew'), `symbol page does not explain Cboe: ${symNote}`);
+    }
     const counts = (await page.$$eval('#symTable tbody tr td:nth-child(2)', tds => tds.map(t => Number(t.textContent.replace(/,/g, '')))));
     for (let i = 1; i < counts.length; i++) assert(counts[i - 1] >= counts[i], 'symbol table should sort by covered orders');
 
@@ -130,6 +158,11 @@ const { chromium } = require('playwright');
     await page.waitForFunction((n) => document.querySelectorAll('#covTable tbody tr').length === n, cov.entries.length);
     const badges = await page.$$eval('#covTable .badge', b => b.map(x => x.textContent));
     assert(badges.some(t => t.includes('Amended-format files live')), 'live badge missing');
+    if (meta.producer_withdrawn.length) {
+      const cboe = (await texts('#covTable tbody tr')).filter(t => t.startsWith('Cboe'));
+      assert(cboe.length === 1 && cboe[0].includes('Withdrawn by Cboe') && !cboe[0].includes('no October'), `coverage row: ${cboe}`);
+    }
+    assert(!(await page.$eval('body', el => el.innerText)).includes('undefined'), 'coverage page prints "undefined"');
     await page.waitForFunction((n) => document.querySelectorAll('#repTable tbody tr').length === n, cov.reporters.length);
     await page.selectOption('#repStatus', 'live_amended');
     await page.waitForFunction((n) => document.querySelectorAll('#repTable tbody tr').length === n,

@@ -22,9 +22,9 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_MONTH = "202608"
+DEFAULT_MONTH = "202610"
 MONTH = DEFAULT_MONTH
-MONTH_LABEL = "August 2026"
+MONTH_LABEL = "October 2026"
 
 _PROJECT = Path(__file__).resolve().parent.parent
 _DIRECTORY_PATH = _PROJECT / "data" / "reporter_directory.json"
@@ -79,10 +79,11 @@ def month_mention_re(month):
 
 
 def _memx_url(month):
-    """MEMX report ids are per month. August's id is 40. Later months come from
+    """MEMX report ids are per file, not per month: a restated file gets a new id and the old one
+    stops answering (August was 40, then 46). Later months come from
     data/raw/<month>/memx-report-id.txt written by the probe — never guessed."""
     if month == "202608":
-        return "https://www.memxtrading.com/api/v1/report/605/40"
+        return "https://www.memxtrading.com/api/v1/report/605/46"
     side = _PROJECT / "data" / "raw" / month / "memx-report-id.txt"
     if not side.exists():
         return None
@@ -190,12 +191,13 @@ _EXCHANGES_AUGUST = [
     },
     {
         # The Rule 605 list API gives the report id; download route is /api/v1/report/605/<id>.
+        # August was id 40 when first filed; MEMX replaced it with id 46.
         "ric": "U", "name": "MEMX", "short": "MEMX", "org": "MEMX",
         "participant": "U", "kind": "exchange", "efq_percent_points": False,
         "summary_from_detailed_zip": True,
         "api_generated": True,
-        "detailed_url": "https://www.memxtrading.com/api/v1/report/605/40",
-        "summary_url": "https://www.memxtrading.com/api/v1/report/605/40",
+        "detailed_url": "https://www.memxtrading.com/api/v1/report/605/46",
+        "summary_url": "https://www.memxtrading.com/api/v1/report/605/46",
         "link_site": "https://www.memxtrading.com/605-reports",
     },
     {
@@ -390,6 +392,7 @@ COVERAGE = [
     },
     {
         "org": "IEX (Investors Exchange)",
+        "rics": ["IEXG"],
         "role": "Exchange — self-filed",
         "status": "live_amended",
         "evidence": "Amended-format zip (detailed .txt + OES summary .csv + PDF). First published 2026-09-25; restated 2026-09-30 16:39 UTC (different size and hash). This build uses the restated file (the first file was 28,354,983 bytes).",
@@ -397,6 +400,7 @@ COVERAGE = [
     },
     {
         "org": "MIAX Pearl Equities",
+        "rics": ["EPRL"],
         "role": "Exchange",
         "status": "live_amended",
         "evidence": "The 2026-09-02 August file was legacy 26-field format; it was replaced 2026-09-29 20:47 UTC by an amended 55-field file (detailed .txt + OES summary .csv + two PDFs). This build uses the amended file. The same host already carries a heprl202609 file (posted 2026-10-02) for the next month; it is outside this tool's scope.",
@@ -404,6 +408,7 @@ COVERAGE = [
     },
     {
         "org": "Nasdaq (Nasdaq, PSX, and a third report filed at the NTX path)",
+        "rics": ["Q", "X", "B"],
         "role": "Exchange group — three reporters",
         "status": "live_amended",
         "evidence": "Amended-format zips (detailed .txt + OES summary .csv + PDF) published 2026-09-30 for RIC Q (Nasdaq), X (PSX) and B (filed at the ntxeqreport path; the file's own reporter code is B and its OES PDF names the designated participant BSE — labeled by the filed code, not by a venue brand). The BX report path for 202608 answers with Nasdaq's not-found redirect: no separate BX August file.",
@@ -411,6 +416,7 @@ COVERAGE = [
     },
     {
         "org": "NYSE Group (NYSE, Arca, American, National, Texas)",
+        "rics": ["XNYS", "ARCX", "XASE", "XCIS", "XCHI"],
         "role": "Exchange group — five reporters",
         "status": "live_amended",
         "evidence": "Amended-format zips posted to the shared Download Site host on 2026-10-01 (12:50–12:58 UTC; after the end-of-September due date). Reporter codes XNYS, ARCX, XASE, XCIS, XCHI. The earlier guessed NYSE-site paths (N/PARCAX/A/C/M 202608 zips) still 404 — the files live on the shared host, which NYSE's own reports page links.",
@@ -418,9 +424,10 @@ COVERAGE = [
     },
     {
         "org": "MEMX (Members Exchange)",
+        "rics": ["U"],
         "role": "Exchange",
         "status": "live_amended",
-        "evidence": "August 2026 report listed on MEMX's report API (id 40); the zip's member timestamps read 2026-09-17 (the download's Last-Modified header is the API response time, so no publication time is claimed). Detailed .txt + OES summary .csv + PDF.",
+        "evidence": "August 2026 report first listed on MEMX's report API as id 40; the zip's member timestamps read 2026-09-17 (the download's Last-Modified header is the API response time, so no publication time is claimed). Detailed .txt + OES summary .csv + PDF.",
         "url": "https://www.memxtrading.com/605-reports",
     },
     {

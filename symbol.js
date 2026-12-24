@@ -119,7 +119,9 @@
       `(all order types combined; rows failing sanity checks are excluded from weighted statistics — ` +
       `exclusions are counted in <a href="method.html">Method</a>). ` +
       `${out.length} of ${venues.length} reporters have records for this view, sorted by covered orders. ` +
-      `EFQ = effective spread ÷ quoted spread.`;
+      `EFQ = effective spread ÷ quoted spread.` +
+      (EQ.withdrawnBy(meta).length ? ` Not listed: ${EQ.withdrawnBy(meta).map(w => EQ.esc(w.short)).join(", ")}, ` +
+        `because ${EQ.esc(EQ.withdrawnBy(meta)[0].producer)} withdrew its ${EQ.esc(meta.month_label)} reports.` : "");
   }
 
   input.addEventListener("input", renderResults);

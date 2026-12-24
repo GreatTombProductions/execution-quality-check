@@ -40,6 +40,7 @@ RAW_DIR = PROJECT_DIR / "data" / "raw" / MONTH
 GEN_DIR = PROJECT_DIR / "data" / "generated" / MONTH
 BUILT_AT = None
 GENERATED_AT = None
+WITHDRAWN = []      # exchanges whose producer took this month's files down before this build read them
 
 
 def now_iso():
@@ -105,9 +106,18 @@ def detect_efq_scale(zip_path):
     percent-points, two orders of magnitude apart. Where too few rows carry both spreads, the median |EFQ|
     itself is the fallback (cut at 5). The verdict and both pieces of evidence go to validation.json."""
     zf, member = open_detailed_stream(zip_path)
-    vals, ratios = [], []
+    vals, ratios, eff_ratios = [], [], []
+    both = same = above = 0
     try:
         for row in iter_detailed(io.TextIOWrapper(member, encoding="utf-8", errors="replace")):
+            own, away, qty = row.get("CvrdOrderExctdQty"), row.get("CvrdOrderExctdAwayQty"), row.get("CvrdOrderQty")
+            if own and away and qty:
+                both += 1
+                same += abs(own - away) <= 1e-6 * own
+                above += own + away > qty * 1.001
+            pct, dollars, mid = row.get("AvgEffctvSprdPct"), row.get("AvgEffctvSprd"), row.get("ExctdOrderMidPtAvg")
+            if pct and dollars and mid and abs(dollars) >= 0.005:      # below half a cent, rounding swamps the ratio
+                eff_ratios.append(pct / (dollars / mid))
             v = row.get("AvgEFQPct")
             if v is None:
                 continue
@@ -115,20 +125,34 @@ def detect_efq_scale(zip_path):
             eff, quo = row.get("AvgEffctvSprd"), row.get("ExctdOrderAvgQuotSprd")
             if eff and quo and eff > 0 and quo > 0 and v > 0:
                 ratios.append(v / (eff / quo))
-            if len(vals) >= EFQ_SAMPLE_ROWS:
+            if len(vals) >= EFQ_SAMPLE_ROWS:           # rows with an EFQ value; the other counts cover the same span
                 break
     finally:
         zf.close()
     med_abs = round(statistics.median(vals), 4) if vals else None
     med_ratio = round(statistics.median(ratios), 3) if ratios else None
-    if len(ratios) >= 5:
+    if not any(vals):
+        conv, basis = "unverifiable", None       # a column of zeros (no quoted spread filed) says nothing about its unit
+    elif len(ratios) >= 5:
         conv, basis = ("percent_points" if med_ratio > 10 else "fraction"), "row_spread_ratio"
     elif len(vals) >= 20:
         conv, basis = ("percent_points" if med_abs > 5 else "fraction"), "median_abs"
+    elif ratios and (all(80 < r < 125 for r in ratios) or all(0.8 < r < 1.25 for r in ratios)):
+        # A file of a few rows still settles it when every row lands on the same side.
+        conv, basis = ("percent_points" if med_ratio > 10 else "fraction"), "few_rows_agree"
     else:
         conv, basis = "unverifiable", None
     return {"convention": conv, "basis": basis, "n": len(vals), "median_abs": med_abs,
-            "row_ratio_n": len(ratios), "row_ratio_median": med_ratio}
+            "row_ratio_n": len(ratios), "row_ratio_median": med_ratio,
+            # Effective spread as a percentage: 0.0169 for 0.0169% where the plan's layout writes 0.000169.
+            # Checked against the row's own dollar spread over midpoint, the same way and for the same reason.
+            "eff_ratio_n": len(eff_ratios),
+            "eff_ratio_median": round(statistics.median(eff_ratios), 3) if eff_ratios else None,
+            "eff_convention": "percent_points" if eff_ratios and 80 < statistics.median(eff_ratios) < 125 else "fraction",
+            # Every execution written in both the own-venue and the away column: adding them counts it twice.
+            # Only when practically every such row is an exact pair and most pairs exceed the shares covered.
+            "listed_twice": both >= 100 and same >= 0.99 * both and above >= 0.5 * both,
+            "own_away_pairs": both, "own_away_equal": same, "own_plus_away_above_covered": above}
 
 
 class VenueAgg:
@@ -150,6 +174,10 @@ class VenueAgg:
         self.stat_suspect_rows = 0
         self.stat_suspect_weight_share_num = 0.0
         self.weight_total = 0.0
+        # one symbol / lot type / size / order type should be one row; some files carry two
+        self.first_row = {}
+        self.repeated_rows = 0
+        self.repeated_same = 0          # ...reporting the same orders and shares as the first
         self.packed_symbols = None      # filled by finalize(): sym -> {"s": [...], "a": [...]}
 
     def add(self, row, stats_ok=True):
@@ -162,6 +190,12 @@ class VenueAgg:
         self.type_codes[tcode] = self.type_codes.get(tcode, 0) + 1
         if not stats_ok:
             self.stat_suspect_rows += 1
+        key = (sym, row["lot_size_flag"], size, tcode)
+        amounts = (row.get("CvrdOrderCnt"), row.get("CvrdOrderQty"), row.get("ExctdTotalQty"))
+        first = self.first_row.setdefault(key, amounts)
+        if first is not amounts:
+            self.repeated_rows += 1
+            self.repeated_same += first == amounts
         et, cq = row.get("ExctdTotalQty"), row.get("CvrdOrderQty")
         if et is not None and cq is not None and et > cq * 1.001 + 1e-6:
             self.exec_gt_qty_rows += 1
@@ -196,6 +230,7 @@ class VenueAgg:
             packed[sym] = {"s": [pack_size_row(code, g) for code, g in sizes], "a": pack_all_row(s["all"])}
         self.packed_symbols = packed
         self.symbols = None
+        self.first_row = None
         return self
 
 
@@ -206,12 +241,19 @@ def run_detailed(rep, raw_dir):
     efq = detect_efq_scale(zip_path)
     agg.efq_detection = efq
     scale_down = efq["convention"] == "percent_points"
+    eff_down = efq["eff_convention"] == "percent_points"
     zf, member = open_detailed_stream(zip_path)
     try:
         for row in iter_detailed(io.TextIOWrapper(member, encoding="utf-8", errors="replace")):
             if scale_down and row.get("AvgEFQPct") is not None:
                 # Normalize to the OES-spec fraction convention (31.4 -> 0.314).
                 row["AvgEFQPct"] = row["AvgEFQPct"] / 100.0
+            if eff_down and row.get("AvgEffctvSprdPct") is not None:
+                row["AvgEffctvSprdPct"] = row["AvgEffctvSprdPct"] / 100.0
+            if efq["listed_twice"]:
+                # The shares were executed once. Where is not knowable from the file, so no away share is claimed.
+                own, away = row.get("CvrdOrderExctdQty"), row.get("CvrdOrderExctdAwayQty")
+                row["ExctdTotalQty"] = row["_weight"] = max(own or 0.0, away or 0.0) if (own is not None or away is not None) else None
             agg.add(row, stats_ok=not row_stat_suspect(row))
     finally:
         zf.close()
@@ -221,6 +263,49 @@ def run_detailed(rep, raw_dir):
           f"{agg.mxxnn_round_boundary_sentinel_rows}/{agg.mxxnn_round_boundary_rows}, "
           f"stat-suspect rows {agg.stat_suspect_rows}", flush=True)
     return agg
+
+
+SUMMARY_PCT_FIELDS = ("PctExctdAtQuotOrBetter", "PctExctdPI", "WghtdAvgPctPI", "AvgEffctvSprdPct",
+                      "AvgPctQuotSprd", "AvgRealSprdPct15sec", "AvgRealSprdPct1min")
+
+
+def normalize_summary_units(rows, detected):
+    """Bring percentage columns other than EFQ to fractions, in place. Returns the columns that were changed.
+
+    - A share of executed quantity cannot exceed 1. A file that writes 100.0000 writes every percentage
+      column in percent-points (its spreads then reconcile with its own detailed file and EFQ).
+    - The quoted spread has to satisfy effective / quoted = EFQ. Where it is off by 100 with the other two
+      settled, that one column is in percent-points."""
+    changed = []
+    shares = [abs(r[f]) for r in rows for f in ("PctExctdAtQuotOrBetter", "PctExctdPI") if r[f] is not None]
+    if shares and max(shares) > 1.5:
+        changed = list(SUMMARY_PCT_FIELDS)
+    elif detected["eff_convention"] == "percent_points" and rows:
+        raise SystemExit("detailed effective spread is in percent-points but the summary shares are not: check the summary by hand")
+    else:
+        efq_scale = 100.0 if detected["convention"] == "percent_points" else 1.0
+        k = [r["AvgEFQPct"] / efq_scale * r["AvgPctQuotSprd"] / r["AvgEffctvSprdPct"] for r in rows
+             if r["AvgEFQPct"] and r["AvgPctQuotSprd"] and r["AvgEffctvSprdPct"]]
+        if len(k) >= 3 and 80 < statistics.median(k) < 125:
+            changed = ["AvgPctQuotSprd"]
+    for r in rows:
+        for f in changed:
+            if r[f] is not None:
+                r[f] = r[f] / 100.0
+    return changed
+
+
+def summary_key(r):
+    return (r["sp500"], r["size"], r["type_code"])
+
+
+def ambiguous_keys(rows):
+    """Combinations a summary answers twice, differently. Nothing in the file says which one is the firm's
+    figure, so neither is shown: picking the last would look like a published value and be a coin toss."""
+    seen = {}
+    for r in rows:
+        seen.setdefault(summary_key(r), []).append([r[f] for f in SUMMARY_STAT_FIELDS])
+    return {k for k, v in seen.items() if len(v) > 1 and any(x != v[0] for x in v[1:])}
 
 
 def summary_efq_evidence(rows):
@@ -238,11 +323,22 @@ def summary_efq_evidence(rows):
 
 
 def load_producer_notices():
-    """Producer statements that already-published files should not be relied on
-    (data/raw/producer-notices/notices.json), filtered to this month. The rows
-    stay as first published and are labelled; nothing is replaced."""
+    """Producer statements that published files should not be relied on
+    (data/raw/producer-notices/notices.json), filtered to this month. Rows read before
+    the notice stay as first published and are labelled; nothing is replaced. Where the
+    producer removed the files first, there are no rows and the reporters are in WITHDRAWN."""
     doc = _read_json_if(PROJECT_DIR / "data" / "raw" / "producer-notices" / "notices.json") or {}
     return [n for n in doc.get("notices", []) if MONTH in n.get("months", [])]
+
+
+def gap_filled():
+    """Reporters added to a month after it was first published here, and when."""
+    d = _read_json_if(RAW_DIR / "firm-harvest-receipts.json") or {}
+    live = {r["ric"] for r in LIVE}
+    prior = _read_json_if(RAW_DIR / "first-published-roster.json")
+    if not prior:
+        return None
+    return {"at": d.get("gap_filled_at"), "rics": sorted(live - set(prior["rics"]))}
 
 
 def load_restatement_ledger():
@@ -304,7 +400,7 @@ def _read_json_if(path):
 
 def configure(month, restamp=False):
     """Bind this process at one month. August keeps the stamps already published."""
-    global RAW_DIR, GEN_DIR, MONTH, MONTH_LABEL, LIVE, BUILT_AT, GENERATED_AT
+    global RAW_DIR, GEN_DIR, MONTH, MONTH_LABEL, LIVE, BUILT_AT, GENERATED_AT, WITHDRAWN
     reporters.activate(month)
     MONTH = reporters.MONTH
     MONTH_LABEL = reporters.MONTH_LABEL
@@ -319,6 +415,13 @@ def configure(month, restamp=False):
                 f"refusing to build {MONTH}: missing {missing}. "
                 "A partial month is not a build, and August's files are not a substitute."
             )
+    noticed = {ric for n in load_producer_notices() for ric in n["rics"]}
+    absent = [r for r in LIVE if not (RAW_DIR / r["ric"] / "detailed.zip").exists()]
+    unexplained = [r["ric"] for r in absent if r["ric"] not in noticed]
+    if unexplained:
+        raise SystemExit(f"refusing to build {MONTH}: no file for {unexplained}, and no producer notice says why")
+    WITHDRAWN = absent
+    LIVE = [r for r in LIVE if r not in absent]
     legacy = PROJECT_DIR / "data" / "generated"
     prior_meta = _read_json_if(GEN_DIR / "meta.json")
     if prior_meta is None and MONTH == "202608":
@@ -339,7 +442,7 @@ def month_word():
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="Build one Rule 605 month")
-    p.add_argument("--month", default="202608")
+    p.add_argument("--month", default=reporters.DEFAULT_MONTH)
     p.add_argument("--publish", action="store_true",
                    help="Mark this month published in months.json. August is always published. "
                         "Any other month also needs receipts, probes, harvest and a FINRA sweep.")
@@ -389,20 +492,32 @@ def main(argv=None):
     summary_rows = []
     summary_seen = {}
     summary_parsed = {}
+    summary_units = {}
+    two_rows = {}                       # reporters whose summary gives two answers for one combination
     summary_evidence = {}               # raw (pre-normalization) EFQ ratio evidence per reporter
     venue_meta = []
     notice_by_ric = {ric: n for n in load_producer_notices() for ric in n["rics"]}
     for i, rep in enumerate(LIVE):
         agg = venue_aggs[rep["ric"]]
         srows = parse_summary((RAW_DIR / rep["ric"] / "summary.csv").read_text(encoding="utf-8-sig"))
+        blank = [r for r in srows if not r["size"] and not r["type_code"]]
+        if blank:                              # a placeholder line with a reporter code and nothing else
+            print(f"[build] summary {rep['ric']}: {len(blank)} empty placeholder row(s) dropped")
+            srows = [r for r in srows if r not in blank]
         summary_parsed[rep["ric"]] = srows
+        ambiguous = ambiguous_keys(srows)
+        if ambiguous:
+            print(f"[build] summary {rep['ric']}: {len(ambiguous)} combinations have two different rows; not shown")
+            srows = summary_parsed[rep["ric"]] = [r for r in srows if summary_key(r) not in ambiguous]
+            two_rows[rep["ric"]] = len(ambiguous)
+        summary_units[rep["ric"]] = normalize_summary_units(srows, agg.efq_detection)
         ev = summary_evidence[rep["ric"]] = summary_efq_evidence(srows)
         det = agg.efq_detection
         if det["convention"] == "unverifiable" and ev["median"] is not None:
             # Tiny detailed file: fall back to the filed summary ratio (independent evidence).
             det["convention"] = "percent_points" if ev["median"] > 10 else "fraction"
             det["source"] = "summary_ratio"
-            if det["convention"] == "percent_points":
+            if det["convention"] == "percent_points" and det["median_abs"]:      # zeros need no rescaling
                 raise SystemExit(f"{rep['ric']}: percent-points EFQ detected from summary only; "
                                  "detailed rows were aggregated unscaled — rerun with a detailed-side fix")
         # participant as filed (detailed rows first, then summary rows); registry value is a fallback
@@ -424,6 +539,7 @@ def main(argv=None):
             "detailed_rows": agg.row_count,
             "nil_report": agg.row_count == 0,
             "summary_rows": len(srows),
+            "two_summary_rows": two_rows.get(rep["ric"], 0),
             "producer_notice": (
                 f"{notice_by_ric[rep['ric']]['producer']} says not to rely on this report "
                 f"(read {notice_by_ric[rep['ric']]['observed_at'][:10]})"
@@ -470,8 +586,8 @@ def main(argv=None):
             "qty": round(a.totals.sums["CvrdOrderQty"], 4),
             "cncl": round(a.totals.sums["CvrdOrderCnclQty"], 4),
             "exctd": round(a.totals.sums["ExctdTotalQty"], 4),
-            "own": round(a.totals.sums["CvrdOrderExctdQty"], 4),
-            "away": round(a.totals.sums["CvrdOrderExctdAwayQty"], 4),
+            "own": None if a.efq_detection["listed_twice"] else round(a.totals.sums["CvrdOrderExctdQty"], 4),
+            "away": None if a.efq_detection["listed_twice"] else round(a.totals.sums["CvrdOrderExctdAwayQty"], 4),
             "pi": round(a.totals.sums["ExctdPIOrdersQty"], 4),
             "filled": int(a.totals.sums["FilledOrderCnt"]),
             "by_size": {},
@@ -533,7 +649,7 @@ def main(argv=None):
     print(f"[build] search index rows: {len(rows)}")
 
     # ---- validation -------------------------------------------------------
-    validation = run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence)
+    validation = run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence, summary_units)
     write_json(GEN_DIR / "validation.json", validation)
 
     # ---- meta -------------------------------------------------------------
@@ -557,9 +673,17 @@ def main(argv=None):
         "receipts": receipts,
         "files_as_of": ledger.get("files_as_of"),
         "recheck_checked_at": ledger.get("recheck_checked_at"),
-        "restated_rics": sorted({e["ric"] for e in ledger.get("replaced", [])}),
+        # What a filer replaced is a restatement; what this tool had wrong is a correction. Listed apart.
+        "restated_rics": sorted({e["ric"] for e in ledger.get("replaced", [])}
+                                - {ric for c in ledger.get("corrections", []) for ric in c["rics"]}),
+        "corrections": ledger.get("corrections", []),
         "withdrawn": ledger.get("withdrawn_reporters", []),
         "producer_notices": load_producer_notices(),
+        "producer_withdrawn": [
+            {"ric": r["ric"], "name": r["name"], "short": r["short"], "kind": r["kind"], "url": r["link_site"],
+             "producer": notice_by_ric[r["ric"]]["producer"], "read": notice_by_ric[r["ric"]]["observed_at"][:10]}
+            for r in WITHDRAWN],
+        "gap_filled": gap_filled(),
         "recheck_incomplete": ledger.get("recheck_incomplete", []),
         "recoded": [{k: e.get(k) for k in ("from_ric", "to_ric", "name", "observed_at", "note")}
                     for e in ledger.get("recoded", [])],
@@ -573,8 +697,9 @@ def main(argv=None):
             "Percentage statistics from detailed reports are share-weighted averages of the "
             "reported per-symbol averages (weight = executed quantity).",
             "Summary statistics are venue-published aggregates (OES schema), used with one "
-            "documented normalization: reporters that file AvgEFQPct in percent-points (the four "
-            "Cboe exchanges) are normalized to the spec's fraction convention. The convention is "
+            "documented normalization: reporters that file AvgEFQPct in percent-points "
+            f"({', '.join(sorted(r for r, a in venue_aggs.items() if a.efq_detection['convention'] == 'percent_points')) or 'none this month'}) "
+            "are normalized to the spec's fraction convention. The convention is "
             "detected per reporter from the filed rows, never assumed (see validation.json).",
             "Notional values (CvrdOrderSize) are excluded from published aggregates — a subset "
             "of rows carries sentinel-like corrupted values (see validation.json "
@@ -591,47 +716,61 @@ def main(argv=None):
     return 0
 
 
+NYSE_GROUP = ("XNYS", "ARCX", "XASE", "XCIS", "XCHI")
+
+
 def _exchange_entries_from_files(venue_meta):
     """Exchange-group ledger for a month that is not August.
 
-    August's COVERAGE prose is an August artifact. Later months get one row per
-    curated exchange that actually has files in this build, plus one row per
-    curated exchange that does not. No sentence is copied forward.
-    """
-    by_org = {}
-    for rep in LIVE:
-        if rep.get("harvested"):
-            continue
-        by_org.setdefault(rep["org"], []).append(rep)
-    live = {v["ric"]: v for v in venue_meta}
+    August's COVERAGE prose is an August artifact. Later months get one row per exchange group
+    with files in this build, wherever the files are hosted, plus the groups that have none and why.
+    No sentence is copied forward."""
+    groups = {}
+    notice_for = {ric: n for n in load_producer_notices() for ric in n["rics"]}
+    for rep in LIVE + WITHDRAWN:
+        if rep["kind"] == "exchange":
+            org = "NYSE Group" if rep["ric"] in NYSE_GROUP else rep["org"]
+            groups.setdefault(org, []).append(rep)
+    live = {v["ric"] for v in venue_meta}
+
+    def named(reps):
+        return ", ".join(r["short"] if f"({r['ric']})" in r["short"] else f"{r['short']} ({r['ric']})" for r in reps)
+
     entries = []
-    for org, reps in by_org.items():
+    for org, reps in groups.items():
         present = [r for r in reps if r["ric"] in live]
-        missing = [r["ric"] for r in reps if r["ric"] not in live]
-        if present and not missing:
-            status = "live_amended"
-            evidence = (
-                f"{len(present)} amended-format {MONTH_LABEL} file group(s) for {org} "
-                f"({', '.join(r['ric'] for r in present)}) are in this build. "
-                "Units and layout were detected from these files, not inherited from August."
-            )
-        elif present:
-            status = "live_amended"
-            evidence = (
-                f"In this build for {MONTH_LABEL}: {', '.join(r['ric'] for r in present)}. "
-                f"No file for: {', '.join(missing)}."
-            )
-        else:
-            status = "registered_only"
-            evidence = f"No {MONTH_LABEL} file for {org} ({', '.join(missing)}) was in this month's inputs."
+        gone = [r for r in reps if r["ric"] not in live]
+        if gone:                          # configure() already refused a missing exchange without a notice
+            n = notice_for[gone[0]["ric"]]
+            entries.append({
+                "org": org, "role": "Exchange", "status": "withdrawn_by_producer", "producer": n["producer"],
+                "evidence": (f"{n['producer']} withdrew its {MONTH_LABEL} reports for {named(gone)}. Its page, read "
+                             f"{n['observed_at'][:10]}: \u201c{n['quote']}\u201d The files themselves answered HTTP 403, "
+                             f"so this month has no {n['producer']} rows. {n['producer']} took the reports down; "
+                             "this is not a missing filing."),
+                "url": gone[0].get("link_site"),
+            })
+        if present:
+            entries.append({
+                "org": org, "role": "Exchange", "status": "live_amended",
+                "evidence": f"{MONTH_LABEL} files read for {named(present)}.",
+                "url": "https://www.nyse.com/trade/reports/rule-605" if org == "NYSE Group" else present[0].get("link_site"),
+            })
+    census = (_read_json_if(RAW_DIR / "harvest-receipts.json") or {}).get("census", {})
+    ltse = census.get("ltse")
+    if ltse is not None and not ltse.get(f"files_{MONTH}"):
         entries.append({
-            "org": org,
-            "role": "Exchange",
-            "status": status,
-            "evidence": evidence,
-            "url": reps[0].get("link_site"),
+            "org": "LTSE (Long-Term Stock Exchange)", "role": "Exchange", "status": "registered_only",
+            "evidence": (f"Its directory on the shared Download Site host lists {ltse['n_files']} files, none for {MONTH_LABEL}. "
+                         "The listing does not show whether LTSE had covered orders to report."),
+            "url": "https://public.s3.com/rule605/ltse/",
         })
     return entries
+
+
+STATUS_WORDS = {"no_covered_orders": "posted a statement that they had no covered orders",
+                "registered_only": "registered with no file located",
+                "surface_unresolved": "with a Download Site that could not be read"}
 
 
 def build_coverage(venue_meta, venue_aggs):
@@ -690,6 +829,10 @@ def build_coverage(venue_meta, venue_aggs):
             ioc_only = bool(codes) and all(len(c) == 5 and c[3] == "Y" for c in codes)
             if v["nil_report"]:
                 entry["note"] = f"Nil report: the {month_word()} file carries a header and no covered-order rows."
+            elif v["two_summary_rows"]:
+                entry["note"] = (f"The summary gives two different rows for {v['two_summary_rows']} combinations of size, order "
+                                 "type and stock universe, and nothing in it says which is the firm's figure. Those are not "
+                                 "in the comparison table; the detailed file is in the symbol explorer and scale table.")
             elif not v["summary_rows"]:
                 if ioc_only:
                     entry["note"] = ("Detailed file carries IOC order types only; the OES summary is empty by schema "
@@ -726,7 +869,7 @@ def build_coverage(venue_meta, venue_aggs):
             if ric in withdrawn_note:
                 entry["status"] = "registered_only"
                 entry["note"] = withdrawn_note[ric]
-            elif MONTH != "202608" and not entry["note"]:
+            elif not entry["note"] and MONTH != "202608":
                 entry["note"] = (
                     f"No {MONTH_LABEL} file is in this month's harvest. "
                     "That is not evidence the reporter failed to publish."
@@ -739,11 +882,16 @@ def build_coverage(venue_meta, venue_aggs):
 
     if MONTH == "202608":
         entries = [dict(e) for e in COVERAGE]
+        for e in entries:
+            again = sorted(set(e.pop("rics", ())) & restated)
+            if again:
+                when = max(restated_when[r] for r in again if r in restated_when)[:10]
+                e["evidence"] += (f" Replaced on the host since then ({', '.join(again)}); this page shows the file read on {when}.")
     else:
         entries = _exchange_entries_from_files(venue_meta)
     for notice in load_producer_notices():
         for e in entries:
-            if e["org"].startswith(notice["producer"]):
+            if e["org"].startswith(notice["producer"]) and e["status"] != "withdrawn_by_producer":
                 e["evidence"] += (f" {notice['producer']} later said, read {notice['observed_at'][:10]}: "
                                   f"\u201c{notice['quote']}\u201d The rows on this site are those reports as first published.")
     n_firms = len(reporters)
@@ -754,9 +902,9 @@ def build_coverage(venue_meta, venue_aggs):
         "role": "FINRA is the designated participant; each firm registers a reporter code and a Download Site URL",
         "status": "live_amended" if live_firms else "registered_only",
         "evidence": (f"{live_firms} of {n_firms} registered reporters have an amended-format {month_word()} file on the "
-                     f"shared Download Site host and are in this build (including nil reports). The other "
+                     f"shared Download Site host or their own, and are in this build (including nil reports). The other "
                      f"{n_firms - live_firms} are listed below with what was and was not checked: "
-                     + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in sorted(others.items()))
+                     + ", ".join(f"{v} {STATUS_WORDS.get(k, k.replace('_', ' '))}" for k, v in sorted(others.items()))
                      + ". A registered firm with no file located is not evidence it failed to publish: "
                        "the sweep can only see the shared host and Download Site URLs it could reach."),
         "url": "https://www.finra.org/filing-reporting/regulation-nms/sec-rule-605-reports",
@@ -790,7 +938,7 @@ def build_coverage(venue_meta, venue_aggs):
 # Validation: cross-check detailed aggregations against published summaries
 # ---------------------------------------------------------------------------
 
-def run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence):
+def run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence, summary_units):
     """Cross-checks between detailed-file aggregations and the published summaries.
 
     The summaries carry only averages/ratios (no counts), so the cross-check is:
@@ -891,6 +1039,22 @@ def run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence):
         "convention_scan": scan,
     })
 
+    # (2a) the other percentage columns, and executions written in two columns
+    checks.append({
+        "check": "column_units",
+        "note": ("Percentage columns filed in percent-points where the layout writes fractions, normalized by /100; "
+                 "and files that write every executed share in both the own-venue and the away column, counted once."),
+        "detailed_effective_spread": [
+            {"venue": r["ric"], "rows": venue_aggs[r["ric"]].efq_detection["eff_ratio_n"],
+             "ratio_median": venue_aggs[r["ric"]].efq_detection["eff_ratio_median"]}
+            for r in LIVE if venue_aggs[r["ric"]].efq_detection["eff_convention"] == "percent_points"],
+        "summary_columns": [{"venue": r["ric"], "columns": summary_units[r["ric"]]} for r in LIVE if summary_units.get(r["ric"])],
+        "listed_twice": [
+            {"venue": r["ric"], "pairs_checked": venue_aggs[r["ric"]].efq_detection["own_away_pairs"],
+             "pairs_equal": venue_aggs[r["ric"]].efq_detection["own_away_equal"]}
+            for r in LIVE if venue_aggs[r["ric"]].efq_detection["listed_twice"]],
+    })
+
     # (2b) per-file integrity: identifiers as filed vs. the registry
     integrity = []
     for rep in LIVE:
@@ -901,6 +1065,7 @@ def run_validation(venue_aggs, summary_rows, venue_meta, summary_evidence):
             "participants": agg.participants, "order_types": agg.type_codes,
             "rows_with_other_ric": other_rics,
             "rows_executed_exceeds_covered_qty": agg.exec_gt_qty_rows,
+            "repeated_rows": agg.repeated_rows, "repeated_rows_same_orders_and_shares": agg.repeated_same,
         })
     checks.append({"check": "file_integrity", "venues": integrity})
 
